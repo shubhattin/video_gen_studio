@@ -19,7 +19,7 @@ export type AudioPromptSelection =
 	| { kind: "default" }
 	| { kind: "template"; templateId: Id<"systemPromptTemplates"> };
 
-/** Structured output the scripter (Opus) returns. */
+/** Structured output the scripter (`AUDIO_SCRIPT_MODEL_ID`) returns. */
 export const audioScriptOutputSchema = z.object({
 	title: z.string().min(1),
 	styleDirection: z

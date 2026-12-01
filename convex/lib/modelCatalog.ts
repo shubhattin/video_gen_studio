@@ -36,7 +36,12 @@ export const VIDEO_MODEL_FAMILY_META: Record<
 
 // export const PLANNER_MODEL_ID = "openai/gpt-5.6-sol";
 // export const PLANNER_MODEL_ID = "anthropic/claude-fable-5";
-export const PLANNER_MODEL_ID = "anthropic/claude-opus-5.5";
+// export const PLANNER_MODEL_ID = "anthropic/claude-opus-5.5";
+/**
+ * Script-writing model: Shloka plans (reference image prompt + video scenes),
+ * plan revisions and audio song scripts.
+ */
+export const PLANNER_MODEL_ID = "google/gemini-4-neon";
 /**
  * OpenRouter unified reasoning effort for planner / reasoning LLM calls.
  * Sent as `reasoning.effort` — OpenRouter maps this for both OpenAI

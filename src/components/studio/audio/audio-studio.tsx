@@ -105,7 +105,7 @@ type AudioStudioProps = {
 };
 
 /**
- * Audio run workspace. Guided runs: instructions → Opus song script → takes.
+ * Audio run workspace. Guided runs: instructions → song script → takes.
  * Direct runs: raw prompt → takes. Both share model settings, reference
  * images, and the take list.
  */
@@ -606,7 +606,7 @@ export function AudioStudio({ runId }: AudioStudioProps) {
 										? "Select a system prompt template above first."
 										: !customInstructions.trim()
 											? "Write instructions to compose from."
-											: "Opus drafts music direction and Devanagari lyrics you can edit."}
+											: "Gemini drafts music direction and Devanagari lyrics you can edit."}
 								</p>
 							</div>
 						)}
@@ -715,7 +715,7 @@ export function AudioStudio({ runId }: AudioStudioProps) {
 					detail: revising
 						? "Applying your changes to the script…"
 						: scripting
-							? "Opus is composing direction and lyrics…"
+							? "Gemini is composing direction and lyrics…"
 							: busyStage === "upload"
 								? "Saving your reference image…"
 								: "Composing your track — this can take a minute or two…",

@@ -57,7 +57,7 @@ export const AUDIO_MODEL_PROFILES: Record<AudioModelId, AudioModelProfile> = {
 
 export const DEFAULT_AUDIO_MODEL_ID: AudioModelId = "google/lyria-3-pro-preview";
 
-/** Scripter (prep layer) model — same Opus as the Shloka planner. */
+/** Scripter (prep layer) model — same model as the Shloka planner. */
 export { PLANNER_MODEL_ID as AUDIO_SCRIPT_MODEL_ID } from "./modelCatalog";
 
 export function isAudioModelId(value: string): value is AudioModelId {
