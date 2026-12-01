@@ -116,7 +116,7 @@ export const plannerPromptSelectionValidator = v.union(
 export const audioRunModeValidator = v.union(
 	// Raw prompt straight to the provider (Model Studio equivalent).
 	v.literal("direct"),
-	// Shloka → Opus song script → provider (Shloka Studio equivalent).
+	// Shloka → song script → provider (Shloka Studio equivalent).
 	v.literal("guided"),
 );
 

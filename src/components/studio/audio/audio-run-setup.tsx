@@ -21,7 +21,7 @@ const MODES: Array<{
 		id: "guided",
 		title: "Sanskrit Song Studio",
 		description:
-			"Assisted flow for short Sanskrit musiclets — Opus writes a song script from your instructions, you refine it, then render takes.",
+			"Assisted flow for short Sanskrit musiclets — Gemini writes a song script from your instructions, you refine it, then render takes.",
 		icon: Music,
 	},
 	{
