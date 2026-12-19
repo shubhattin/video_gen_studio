@@ -1,6 +1,9 @@
 export const VIDEO_MODEL_IDS = [
 	"alibaba/wan-2.6",
 	"alibaba/wan-2.7",
+	"alibaba/happywan",
+	"alibaba/happywan-prime",
+	"bytedance/seedance-2.6",
 	"bytedance/seedance-2.5",
 	"bytedance/seedance-2.0",
 	"bytedance/seedance-2.0-fast",
@@ -322,6 +325,34 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 			"4K": 4,
 		},
 	},
+	"bytedance/seedance-2.6": {
+		id: "bytedance/seedance-2.6",
+		displayName: "Seedance 2.6",
+		description:
+			"ByteDance Seedance 2.6 — successor to 2.5; 4–30s at 720p/1080p/4K with first/last frames and multimodal references.",
+		family: "bytedance",
+		requiresFirstFrame: false,
+		supportsTextToVideo: true,
+		supportsFirstFrame: true,
+		supportsLastFrame: true,
+		supportsInputReferences: true,
+		// OpenRouter lists no count; same as Seedance 2.5 until verified.
+		maxInputReferences: 9,
+		aspectRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+		resolutions: ["720p", "1080p", "4K"],
+		supportedDurations: range(4, 30),
+		supportsAudio: true,
+		supportsSeed: true,
+		supportsNegativePrompt: false,
+		passthroughParams: ["watermark", "output_format"],
+		// BytePlus ModelArk documents no hard prompt cap; same 4,000-char
+		// ceiling as the other Seedance models.
+		maxPromptChars: 4000,
+		pricingNotes:
+			"Token-based: ~$0.253/s 720p · ~$0.622/s 1080p · ~$1.01/s 4K ($11.7 / $12.8 / $5.2 per 1M video tokens).",
+		fallbackEstimateUsdPerSecond: 0.25272,
+		videoTokenUsdPerMillion: { "720p": 11.7, "1080p": 12.8, "4K": 5.2 },
+	},
 	"bytedance/seedance-2.5": {
 		id: "bytedance/seedance-2.5",
 		displayName: "Seedance 2.5",
@@ -335,7 +366,7 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		supportsInputReferences: true,
 		maxInputReferences: 9,
 		aspectRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
-		resolutions: ["480p", "720p"],
+		resolutions: ["480p", "720p", "1080p"],
 		supportedDurations: range(4, 30),
 		supportsAudio: true,
 		supportsSeed: true,
@@ -347,9 +378,9 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		// https://docs.byteplus.com/en/docs/ModelArk/1520757
 		maxPromptChars: 4000,
 		pricingNotes:
-			"Token-based: ~$0.103/s at 480p · ~$0.231/s at 720p ($10.7 / 1M video tokens).",
+			"Token-based: ~$0.103/s 480p · ~$0.231/s 720p · ~$0.569/s 1080p ($10.7 / $11.7 per 1M video tokens).",
 		fallbackEstimateUsdPerSecond: 0.2311,
-		videoTokenUsdPerMillion: { "480p": 10.7, "720p": 10.7 },
+		videoTokenUsdPerMillion: { "480p": 10.7, "720p": 10.7, "1080p": 11.7 },
 	},
 	"kwaivgi/kling-v3.0-std": {
 		id: "kwaivgi/kling-v3.0-std",
@@ -435,6 +466,66 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 			"~$0.04/s 480p text · ~$0.08/s 720p text · higher for image-to-video / 1080p.",
 		fallbackEstimateUsdPerSecond: 0.05,
 		fallbackEstimateUsdPerSecondWithAudio: 0.05,
+	},
+	"alibaba/happywan": {
+		id: "alibaba/happywan",
+		displayName: "HappyWan",
+		description:
+			"Alibaba HappyWan — all-in-one video model; 2–45s clips with native audio, first/last frames and references. Tops Seedance 2.5 on Artificial Analysis at ~⅓ the price.",
+		family: "alibaba",
+		requiresFirstFrame: false,
+		supportsTextToVideo: true,
+		supportsFirstFrame: true,
+		supportsLastFrame: true,
+		supportsInputReferences: true,
+		// Alibaba advertises up to 50 image refs; OpenRouter lists no count,
+		// so stay conservative until verified.
+		maxInputReferences: 9,
+		aspectRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+		resolutions: ["480p", "720p", "1080p"],
+		supportedDurations: range(2, 45),
+		supportsAudio: true,
+		supportsSeed: true,
+		supportsNegativePrompt: false,
+		passthroughParams: [],
+		// No documented cap found (checked 2026-12); 5,000 chars matches the
+		// Wan 2.7 Model Studio limit.
+		maxPromptChars: 5000,
+		pricingNotes: "$0.05/s 480p · $0.10/s 720p · $0.20/s 1080p (flat, audio included).",
+		fallbackEstimateUsdPerSecond: 0.1,
+		fallbackEstimateUsdPerSecondWithAudio: 0.1,
+		usdPerSecondByResolution: { "480p": 0.05, "720p": 0.1, "1080p": 0.2 },
+	},
+	"alibaba/happywan-prime": {
+		id: "alibaba/happywan-prime",
+		displayName: "HappyWan Prime",
+		description:
+			"Faster tier of HappyWan — same capabilities, quicker turnaround, adds 4K; ~40% pricier.",
+		family: "alibaba",
+		requiresFirstFrame: false,
+		supportsTextToVideo: true,
+		supportsFirstFrame: true,
+		supportsLastFrame: true,
+		supportsInputReferences: true,
+		maxInputReferences: 9,
+		aspectRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
+		resolutions: ["480p", "720p", "1080p", "4K"],
+		supportedDurations: range(2, 45),
+		supportsAudio: true,
+		supportsSeed: true,
+		supportsNegativePrompt: false,
+		passthroughParams: [],
+		maxPromptChars: 5000,
+		pricingNotes:
+			"$0.068/s 480p · $0.14/s 720p · $0.28/s 1080p · $0.51/s 4K (flat, audio included).",
+		fallbackEstimateUsdPerSecond: 0.14,
+		fallbackEstimateUsdPerSecondWithAudio: 0.14,
+		usdPerSecondByResolution: {
+			"480p": 0.068,
+			"720p": 0.14,
+			"1080p": 0.28,
+			"4K": 0.51,
+		},
 	},
 	"alibaba/wan-2.7": {
 		id: "alibaba/wan-2.7",
