@@ -2,7 +2,7 @@ import { convexTest } from "convex-test";
 import { describe, expect, it, vi } from "vitest";
 import { api, internal } from "../_generated/api";
 import type { Id } from "../_generated/dataModel";
-import { resolveAudioParams } from "../lib/audioCatalog";
+import { normalizeAudioParams, resolveAudioParams } from "../lib/audioCatalog";
 import { buildAudioProviderPrompt } from "../lib/audioPrompt";
 import schema from "../schema";
 import { modules } from "../test.setup";
@@ -108,6 +108,21 @@ describe("audio runs", () => {
 			targetDurationSeconds: 60,
 			instrumental: false,
 		});
+	});
+
+	it("clamps Lyria 4 length to its 45s–5min range", () => {
+		expect(
+			normalizeAudioParams({
+				modelId: "google/lyria-4",
+				targetDurationSeconds: 999,
+			}).targetDurationSeconds,
+		).toBe(300);
+		expect(
+			normalizeAudioParams({
+				modelId: "google/lyria-4",
+				targetDurationSeconds: 10,
+			}).targetDurationSeconds,
+		).toBe(45);
 	});
 
 	it("normalizes params per model when saving", async () => {

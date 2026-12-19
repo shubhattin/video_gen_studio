@@ -39,7 +39,7 @@ export function AudioModelSelector({
 	disabled,
 }: AudioModelSelectorProps) {
 	return (
-		<div className="grid gap-3 sm:grid-cols-2">
+		<div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
 			{AUDIO_MODEL_IDS.map((modelId) => {
 				const profile = AUDIO_MODEL_PROFILES[modelId];
 				const isActive = modelId === value;

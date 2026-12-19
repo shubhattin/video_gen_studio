@@ -6,6 +6,7 @@
  * cost on the final chunk's `usage.cost`.
  */
 export const AUDIO_MODEL_IDS = [
+	"google/lyria-4",
 	"google/lyria-3-pro-preview",
 	"google/lyria-3-clip-preview",
 ] as const;
@@ -24,12 +25,29 @@ export interface AudioModelProfile {
 	minTargetDurationSeconds?: number;
 	maxTargetDurationSeconds?: number;
 	defaultTargetDurationSeconds?: number;
+	/**
+	 * Reference stills sent with the prompt (0 = model has no image input).
+	 * Lyria 3 composes music inspired by their mood, colours and subject.
+	 */
 	maxInputImages: number;
 	/** Shown only behind the "Pricing" info popover. */
 	pricingNotes: string;
 }
 
 export const AUDIO_MODEL_PROFILES: Record<AudioModelId, AudioModelProfile> = {
+	"google/lyria-4": {
+		id: "google/lyria-4",
+		displayName: "Lyria 4",
+		description:
+			"Newest Lyria — full 48 kHz songs from ~45 seconds to 5 minutes. Text only (no image input).",
+		family: "google",
+		supportsTargetDuration: true,
+		minTargetDurationSeconds: 45,
+		maxTargetDurationSeconds: 300,
+		defaultTargetDurationSeconds: 60,
+		maxInputImages: 0,
+		pricingNotes: "$0.10 per song",
+	},
 	"google/lyria-3-pro-preview": {
 		id: "google/lyria-3-pro-preview",
 		displayName: "Lyria 3 Pro",
