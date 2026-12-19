@@ -136,7 +136,7 @@ describe("shloka runs and plans", () => {
 		expect(plans[0]._id).toBe(planId);
 		expect(plans[0].attemptNumber).toBe(1);
 		expect(plans[0].status).toBe("draft");
-		expect(plans[0].videoParams.modelId).toBe("bytedance/seedance-2.5");
+		expect(plans[0].videoParams.modelId).toBe("alibaba/happywan");
 		expect(plans[0].videoParams.aspectRatio).toBe("9:16");
 		expect(plans[0].revisions).toEqual([]);
 		expect(plans[0].activeRevision).toBeNull();

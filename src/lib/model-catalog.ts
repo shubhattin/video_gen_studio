@@ -1,5 +1,6 @@
 export {
 	type AspectRatio,
+	DEFAULT_VIDEO_MODEL_ID,
 	effectiveGenerateAudio,
 	estimateUsdPerSecondFromPricingSkus,
 	familyForVideoModel,

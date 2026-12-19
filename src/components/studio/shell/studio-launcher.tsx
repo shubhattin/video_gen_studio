@@ -12,7 +12,11 @@ import {
 } from "#/components/studio/video/video-configuration";
 import { VideoModelSelector } from "#/components/studio/video/video-model-selector";
 import { Button } from "#/components/ui/button";
-import { defaultVideoParams, type VideoModelId } from "#/lib/model-catalog";
+import {
+	DEFAULT_VIDEO_MODEL_ID,
+	defaultVideoParams,
+	type VideoModelId,
+} from "#/lib/model-catalog";
 import { notifyStudioError } from "#/lib/studio-toast";
 import { cn } from "#/lib/utils";
 
@@ -64,11 +68,9 @@ export function StudioLauncher({ onShlokaRunCreated }: StudioLauncherProps) {
 	);
 	const [medium, setMedium] = useState<Medium>("video");
 	const [studio, setStudio] = useState<StudioType>("shloka");
-	const [selectedModel, setSelectedModel] = useState<VideoModelId>(
-		"bytedance/seedance-2.5",
-	);
+	const [selectedModel, setSelectedModel] = useState<VideoModelId>(DEFAULT_VIDEO_MODEL_ID);
 	const [videoConfig, setVideoConfig] = useState<VideoConfigState>(() =>
-		defaultVideoParams("bytedance/seedance-2.5"),
+		defaultVideoParams(DEFAULT_VIDEO_MODEL_ID),
 	);
 	const [creating, setCreating] = useState(false);
 

@@ -2,7 +2,6 @@ export const VIDEO_MODEL_IDS = [
 	"alibaba/wan-2.6",
 	"alibaba/wan-2.7",
 	"alibaba/happywan",
-	"alibaba/happywan-prime",
 	"bytedance/seedance-2.6",
 	"bytedance/seedance-2.5",
 	"bytedance/seedance-2.0",
@@ -16,6 +15,9 @@ export const VIDEO_MODEL_IDS = [
 ] as const;
 
 export type VideoModelId = (typeof VIDEO_MODEL_IDS)[number];
+
+/** Model new runs, plans and Model Studio drafts start on. */
+export const DEFAULT_VIDEO_MODEL_ID: VideoModelId = "alibaba/happywan";
 
 export type VideoModelFamily =
 	| "google"
@@ -495,37 +497,6 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		fallbackEstimateUsdPerSecond: 0.1,
 		fallbackEstimateUsdPerSecondWithAudio: 0.1,
 		usdPerSecondByResolution: { "480p": 0.05, "720p": 0.1, "1080p": 0.2 },
-	},
-	"alibaba/happywan-prime": {
-		id: "alibaba/happywan-prime",
-		displayName: "HappyWan Prime",
-		description:
-			"Faster tier of HappyWan — same capabilities, quicker turnaround, adds 4K; ~40% pricier.",
-		family: "alibaba",
-		requiresFirstFrame: false,
-		supportsTextToVideo: true,
-		supportsFirstFrame: true,
-		supportsLastFrame: true,
-		supportsInputReferences: true,
-		maxInputReferences: 9,
-		aspectRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
-		resolutions: ["480p", "720p", "1080p", "4K"],
-		supportedDurations: range(2, 45),
-		supportsAudio: true,
-		supportsSeed: true,
-		supportsNegativePrompt: false,
-		passthroughParams: [],
-		maxPromptChars: 5000,
-		pricingNotes:
-			"$0.068/s 480p · $0.14/s 720p · $0.28/s 1080p · $0.51/s 4K (flat, audio included).",
-		fallbackEstimateUsdPerSecond: 0.14,
-		fallbackEstimateUsdPerSecondWithAudio: 0.14,
-		usdPerSecondByResolution: {
-			"480p": 0.068,
-			"720p": 0.14,
-			"1080p": 0.28,
-			"4K": 0.51,
-		},
 	},
 	"alibaba/wan-2.7": {
 		id: "alibaba/wan-2.7",
