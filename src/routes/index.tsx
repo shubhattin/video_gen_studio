@@ -46,6 +46,7 @@ import {
 	withSignedUrl,
 } from "#/hooks/use-signed-media-urls";
 import {
+	DEFAULT_VIDEO_MODEL_ID,
 	defaultVideoParams,
 	effectiveGenerateAudio,
 	MODEL_CAPABILITY_PROFILES,
@@ -97,7 +98,7 @@ function ShlokaStudioPage() {
 	const [imageSize, setImageSize] = useState("1024x1536");
 	const [imageQuality, setImageQuality] = useState("medium");
 	const [videoConfig, setVideoConfig] = useState<VideoConfigState>(() => ({
-		...defaultVideoParams("bytedance/seedance-2.5"),
+		...defaultVideoParams(DEFAULT_VIDEO_MODEL_ID),
 		generateDuration: false,
 	}));
 	const [busyStage, setBusyStage] = useState<StudioBusyStage>(null);
@@ -260,7 +261,7 @@ function ShlokaStudioPage() {
 			setImageSize("1024x1536");
 			setImageQuality("medium");
 			setVideoConfig({
-				...defaultVideoParams("bytedance/seedance-2.5"),
+				...defaultVideoParams(DEFAULT_VIDEO_MODEL_ID),
 				generateDuration: false,
 			});
 			setBusyStage(null);
@@ -304,7 +305,7 @@ function ShlokaStudioPage() {
 		}
 		const params = activePlan.videoParams ?? {};
 		setVideoConfig({
-			modelId: (params.modelId as VideoModelId) ?? "bytedance/seedance-2.5",
+			modelId: (params.modelId as VideoModelId) ?? DEFAULT_VIDEO_MODEL_ID,
 			aspectRatio: params.aspectRatio ?? "9:16",
 			resolution: params.resolution ?? "720p",
 			durationSeconds: params.durationSeconds ?? 8,

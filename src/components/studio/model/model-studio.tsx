@@ -47,6 +47,7 @@ import {
 	withSignedUrl,
 } from "#/hooks/use-signed-media-urls";
 import {
+	DEFAULT_VIDEO_MODEL_ID,
 	defaultVideoParams,
 	isVideoModelId,
 	MODEL_CAPABILITY_PROFILES,
@@ -96,11 +97,9 @@ export function ModelStudio({ runId }: ModelStudioProps) {
 	);
 
 	const [prompt, setPrompt] = useState("");
-	const [selectedModel, setSelectedModel] = useState<VideoModelId>(
-		"bytedance/seedance-2.5",
-	);
+	const [selectedModel, setSelectedModel] = useState<VideoModelId>(DEFAULT_VIDEO_MODEL_ID);
 	const [videoConfig, setVideoConfig] = useState<VideoConfigState>(() =>
-		defaultVideoParams("bytedance/seedance-2.5"),
+		defaultVideoParams(DEFAULT_VIDEO_MODEL_ID),
 	);
 	const [imageSize, setImageSize] = useState("1024x1536");
 	const [imageQuality, setImageQuality] = useState("medium");
@@ -199,7 +198,7 @@ export function ModelStudio({ runId }: ModelStudioProps) {
 		if (!run) return;
 		const modelId = isVideoModelId(run.selectedModelId ?? "")
 			? (run.selectedModelId as VideoModelId)
-			: "bytedance/seedance-2.5";
+			: DEFAULT_VIDEO_MODEL_ID;
 		setSelectedModel(modelId);
 		setPrompt(run.prompt ?? "");
 		setImageSize(run.imageSize ?? "1024x1536");

@@ -8,6 +8,7 @@ import {
 import { requireAdmin } from "../lib/auth";
 import { replaceRevision, requireRevision } from "../lib/revisions";
 import {
+	DEFAULT_VIDEO_MODEL_ID,
 	VIDEO_MODEL_IDS,
 	type VideoModelId,
 } from "../lib/modelCatalog";
@@ -61,7 +62,7 @@ export const createShlokaDraft = mutation({
 		}
 		const now = Date.now();
 		const imageConfig = defaultImageConfig();
-		const defaultModel: VideoModelId = "bytedance/seedance-2.5";
+		const defaultModel: VideoModelId = DEFAULT_VIDEO_MODEL_ID;
 		const runId = await ctx.db.insert("generationRuns", {
 			status: "draft",
 			shlokaText,
@@ -247,7 +248,7 @@ export const createPlan = mutation({
 			attemptNumber,
 			status: "draft",
 			videoParams: activePlan?.videoParams ?? {
-				...defaultVideoParams("bytedance/seedance-2.5"),
+				...defaultVideoParams(DEFAULT_VIDEO_MODEL_ID),
 				generateDuration: false,
 			},
 			videoOutputIds: [],

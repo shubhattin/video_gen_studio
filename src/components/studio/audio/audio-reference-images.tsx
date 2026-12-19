@@ -1,6 +1,6 @@
 import { api } from "@convex/_generated/api";
 import { useQuery } from "convex/react";
-import { ImagePlus, Images, Upload, X } from "lucide-react";
+import { ImagePlus, Images, Info, Upload, X } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { Button } from "#/components/ui/button";
 import {
@@ -10,6 +10,14 @@ import {
 	DialogHeader,
 	DialogTitle,
 } from "#/components/ui/dialog";
+import {
+	Popover,
+	PopoverContent,
+	PopoverDescription,
+	PopoverHeader,
+	PopoverTitle,
+	PopoverTrigger,
+} from "#/components/ui/popover";
 import { Skeleton } from "#/components/ui/skeleton";
 import {
 	useSignedMediaUrls,
@@ -18,7 +26,7 @@ import {
 import { notifyStudioError } from "#/lib/studio-toast";
 import { cn } from "#/lib/utils";
 
-/** Highest image count any audio model accepts (Lyria). */
+/** Highest image count any audio model accepts (Lyria 3). */
 export const MAX_AUDIO_REFERENCE_IMAGES = 10;
 
 export type AudioReferenceImage = {
@@ -42,8 +50,10 @@ type AudioReferenceImagesProps = {
 };
 
 /**
- * Reference stills sent alongside the prompt to image-capable audio models
- * (Lyria composes music "inspired by" them). Every attached image is sent.
+ * Reference stills sent alongside the prompt to image-capable audio models.
+ * Lyria 3 Pro / Clip take up to 10 images and compose music inspired by
+ * their mood, colours and subject — they are not turned into sound
+ * literally. Lyria 4 has no image input, so they are kept but not sent.
  */
 export function AudioReferenceImages({
 	images,
@@ -78,12 +88,15 @@ export function AudioReferenceImages({
 		<section className="space-y-3 border-t border-border/80 pt-5">
 			<div className="flex flex-wrap items-start justify-between gap-3">
 				<div>
-					<h2 className="font-heading text-lg font-semibold">
-						Reference images
-					</h2>
+					<div className="flex items-center gap-1.5">
+						<h2 className="font-heading text-lg font-semibold">
+							Reference images
+						</h2>
+						<ReferenceImagesInfo />
+					</div>
 					<p className="text-sm text-muted-foreground">
-						Optional stills the music should feel inspired by — e.g. the verse’s
-						reference image.
+						Optional mood board — the music takes its feel from these stills.
+						{modelMaxImages === 0 ? ` ${modelName} doesn’t use images.` : null}
 					</p>
 				</div>
 				<div className="flex flex-wrap gap-2">
@@ -125,8 +138,8 @@ export function AudioReferenceImages({
 
 			{ignored ? (
 				<p className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200">
-					{modelName} doesn’t accept images — these stay attached and are sent
-					when you switch to a Lyria model.
+					{modelName} has no image input — these stay attached but are not sent.
+					Switch to Lyria 3 Pro or Lyria 3 Clip to use them.
 				</p>
 			) : null}
 
@@ -257,5 +270,48 @@ export function AudioReferenceImages({
 				</DialogContent>
 			</Dialog>
 		</section>
+	);
+}
+
+function ReferenceImagesInfo() {
+	return (
+		<Popover>
+			<PopoverTrigger
+				render={
+					<button
+						type="button"
+						aria-label="What do reference images do?"
+						className="inline-flex size-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+					>
+						<Info className="size-4" />
+					</button>
+				}
+			/>
+			<PopoverContent align="start" className="w-80 gap-3 p-4">
+				<PopoverHeader>
+					<PopoverTitle>What reference images do</PopoverTitle>
+					<PopoverDescription>
+						Lyria 3 Pro and Lyria 3 Clip accept images as input alongside the
+						text prompt (up to 10). The model reads their mood, colours and
+						subject and composes music that feels inspired by them — e.g. a
+						temple at dusk nudges it toward calm, devotional textures.
+					</PopoverDescription>
+				</PopoverHeader>
+				<ul className="list-disc space-y-1 pl-4 text-xs text-muted-foreground">
+					<li>
+						Images guide the feel only — lyrics and structure still come from
+						the prompt / script.
+					</li>
+					<li>
+						They are also mentioned to the script writer so the direction
+						matches.
+					</li>
+					<li>
+						Lyria 4 has no image input; attached images are kept but not sent.
+					</li>
+					<li>Optional — leave empty for text-only generation.</li>
+				</ul>
+			</PopoverContent>
+		</Popover>
 	);
 }

@@ -25,7 +25,7 @@ import {
 	type AudioParams,
 } from "#/lib/audio-catalog";
 
-const TARGET_LENGTH_OPTIONS = [30, 45, 60, 90, 120, 150, 180];
+const TARGET_LENGTH_OPTIONS = [30, 45, 60, 90, 120, 150, 180, 240, 300];
 
 function formatLength(seconds: number) {
 	if (seconds < 60) return `${seconds}s`;
