@@ -140,6 +140,16 @@ http.route({
 			// Gateway retry; polling covers it either way.
 			return new Response("Unknown job", { status: 404 });
 		}
+		if (
+			job.status === "completed" ||
+			job.status === "failed" ||
+			job.status === "cancelled" ||
+			job.status === "expired"
+		) {
+			// Already terminal (its signing secret has been cleared). Ack with 204
+			// so late Gateway retries stop cleanly without doing any work.
+			return new Response(null, { status: 204 });
+		}
 		if (!job.webhookSigningSecret) {
 			return new Response("Webhook not enabled for this job", { status: 401 });
 		}
@@ -151,18 +161,11 @@ http.route({
 		if (!verification.ok) {
 			return new Response(verification.reason, { status: 401 });
 		}
-		if (
-			job.status !== "completed" &&
-			job.status !== "failed" &&
-			job.status !== "cancelled" &&
-			job.status !== "expired"
-		) {
-			await ctx.scheduler.runAfter(
-				0,
-				internal.studio.actions.handleVideoJobWebhook,
-				{ jobRecordId: job.jobRecordId },
-			);
-		}
+		await ctx.scheduler.runAfter(
+			0,
+			internal.studio.actions.handleVideoJobWebhook,
+			{ jobRecordId: job.jobRecordId },
+		);
 		return new Response(null, { status: 204 });
 	}),
 });

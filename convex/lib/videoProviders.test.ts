@@ -124,6 +124,7 @@ describe("Vercel AI Gateway video jobs", () => {
 		});
 		expect(getVideoStatusMock.mock.calls[0]![1]).toEqual({
 			operation: { gatewayJobId: "job_1" },
+			abortSignal: expect.any(AbortSignal),
 		});
 
 		getVideoStatusMock.mockResolvedValueOnce({ status: "error", error: "Content blocked" });

@@ -1,5 +1,6 @@
 "use node";
 
+import { randomUUID } from "node:crypto";
 import { generateImage, generateText, type ModelMessage, Output } from "ai";
 import type { FunctionReturnType } from "convex/server";
 import { v } from "convex/values";
@@ -30,6 +31,7 @@ import {
 	downloadVideoOutput,
 	fetchGatewayGenerationCostUsd,
 	fetchGatewayVideoModels,
+	isPermanentVideoStatusError,
 	startVideoJob,
 	type VideoJobCheck,
 	type VideoJobRef,
@@ -38,6 +40,7 @@ import { USER_BASE_PROMPT_TEMPLATE } from "../lib/prompts/user_base_prompt";
 import {
 	imageConfigSchema,
 	normalPlannerOutputSchema,
+	normalizePersistedPlanConfig,
 	snapDurationToSupported,
 	videoParamsSchema,
 	type ImageConfig,
@@ -290,12 +293,34 @@ function videoJobRef(record: VideoJobRecord): VideoJobRef | null {
 	};
 }
 
-/** Start a provider job and persist its record (the job's single source of truth). */
+/**
+ * Safety-net delay for non-webhook polls: sits just past Convex's 10-minute
+ * Node action limit so if a polling action crashes or times out mid-loop,
+ * its pre-armed successor takes over automatically. Normally replaced with
+ * an immediate continuation when the 8-minute loop finishes cleanly.
+ */
+const POLL_SAFETY_NET_DELAY_MS = POLL_RETRY_EVENT_MS + 2.5 * 60 * 1000;
+/** Max wall-clock age for a pending video job before timing it out. */
+const VIDEO_JOB_MAX_AGE_MS = 60 * 60 * 1000;
+/** Consecutive transient status-check errors before failing the job. */
+const MAX_VIDEO_POLL_ERRORS = 10;
+/** Download / R2 store attempts before failing a completed video job. */
+const MAX_FINALIZE_ATTEMPTS = 3;
+/** Wait before retrying a transient download / R2 store error. */
+const VIDEO_FINALIZE_RETRY_DELAY_MS = 15 * 1000;
+
+/** Start a provider job and atomically persist its record + initial poll. */
 async function submitVideoJob(
 	ctx: ActionCtx,
 	args: {
 		request: AdaptedVideoRequest;
 		target: VideoJobTarget;
+		restoreRunStatus?:
+			| "draft"
+			| "plan_ready"
+			| "image_ready"
+			| "completed"
+			| "failed";
 		videoParams: VideoParams;
 		videoPrompt?: string;
 		warnings: string[];
@@ -304,6 +329,7 @@ async function submitVideoJob(
 	const started = await startVideoJob(args.request, {
 		webhookUrl: videoWebhookUrl(),
 	});
+	const usesWebhook = Boolean(started.webhookSigningSecret);
 	const warnings = [...args.warnings, ...started.warnings];
 	const jobRecordId = await ctx.runMutation(
 		internal.studio.internal.createVideoJobRecord,
@@ -318,6 +344,10 @@ async function submitVideoJob(
 			providerModelId: started.providerModelId,
 			operationJson: started.operationJson,
 			webhookSigningSecret: started.webhookSigningSecret,
+			restoreRunStatus: args.restoreRunStatus,
+			initialPollDelayMs: usesWebhook
+				? VIDEO_WEBHOOK_FALLBACK_POLL_MS
+				: POLL_SAFETY_NET_DELAY_MS,
 			runId: args.target.runId,
 			planId: args.target.planId,
 			planRevisionIndex: args.target.planRevisionIndex,
@@ -329,59 +359,39 @@ async function submitVideoJob(
 	);
 	return {
 		jobRecordId,
-		usesWebhook: Boolean(started.webhookSigningSecret),
+		usesWebhook,
 	};
 }
 
-/** Mark a job failed in both the job record and its owning pipeline. */
+/** Atomically fail the job record, clear its secret, and update its owning run. */
 async function failVideoJob(
 	ctx: ActionCtx,
 	args: {
 		jobRecordId: Id<"openRouterVideoJobs">;
 		message: string;
-		target: VideoJobTarget;
 	},
 ): Promise<void> {
-	const changed: boolean = await ctx.runMutation(
-		internal.studio.internal.setVideoJobStatus,
-		{
-			jobRecordId: args.jobRecordId,
-			status: "failed",
-			errorMessage: args.message,
-		},
-	);
-	if (!changed) {
-		// Already finished by the other path (webhook vs. poll) — leave it.
-		return;
-	}
-	if (args.target.planId) {
-		// Plan stays ready. The run returns to the status it had before generation.
-		await ctx.runMutation(internal.studio.internal.failPlanVideoGeneration, {
-			planId: args.target.planId,
-			message: args.message,
-		});
-	} else if (args.target.modelStudioRunId) {
-		await ctx.runMutation(internal.studio.internal.setModelStudioStatus, {
-			runId: args.target.modelStudioRunId,
-			status: "failed",
-			lastError: args.message,
-		});
-	}
+	await ctx.runMutation(internal.studio.internal.failVideoJobRecord, {
+		jobRecordId: args.jobRecordId,
+		message: args.message,
+	});
 }
 
 /**
- * Download a finished job, store it in R2, commit the gallery row (which
- * atomically links plan/run status), and close out the job record. Guarded
- * by the finalize lease so a webhook and a poller never both store it.
+ * Download a finished job, store it in R2, and atomically commit the gallery
+ * row + plan/run link + job completion. Guarded by an owner-tokenized lease
+ * so concurrent workers never double-store, and transient download/R2 errors
+ * release the lease for a few retries instead of losing a paid clip.
  */
 async function finalizeVideoJob(
 	ctx: ActionCtx,
 	record: VideoJobRecord,
 	check: Extract<VideoJobCheck, { status: "completed" }>,
-): Promise<"finished" | "busy"> {
+): Promise<"finished" | "busy" | "retry"> {
+	const token = randomUUID();
 	const claim: "claimed" | "busy" | "done" = await ctx.runMutation(
 		internal.studio.internal.claimVideoJobCompletion,
-		{ jobRecordId: record._id },
+		{ jobRecordId: record._id, token },
 	);
 	if (claim === "done") return "finished";
 	if (claim === "busy") return "busy";
@@ -400,7 +410,9 @@ async function finalizeVideoJob(
 				: undefined);
 		const merged = [...(record.warnings ?? []), ...check.warnings];
 		const warnings = merged.length > 0 ? [...new Set(merged)] : undefined;
-		await ctx.runMutation(internal.studio.internal.insertGalleryVideo, {
+		await ctx.runMutation(internal.studio.internal.completeVideoJob, {
+			jobRecordId: record._id,
+			generationId: check.generationId,
 			runId: record.runId,
 			planId: record.planId,
 			planRevisionIndex: record.planRevisionIndex,
@@ -426,20 +438,24 @@ async function finalizeVideoJob(
 			},
 			warnings,
 		});
-		await ctx.runMutation(internal.studio.internal.setVideoJobStatus, {
-			jobRecordId: record._id,
-			status: "completed",
-			generationId: check.generationId,
-		});
+		return "finished";
 	} catch (error) {
-		await failVideoJob(ctx, {
-			jobRecordId: record._id,
-			message:
-				error instanceof Error ? error.message : "Video generation failed.",
-			target: record,
-		});
+		const message =
+			error instanceof Error ? error.message : "Video generation failed.";
+		const release: "retry" | "failed" | "ignored" = await ctx.runMutation(
+			internal.studio.internal.releaseVideoJobFinalizing,
+			{
+				jobRecordId: record._id,
+				token,
+				errorMessage: message,
+				maxAttempts: MAX_FINALIZE_ATTEMPTS,
+				retryDelayMs: VIDEO_FINALIZE_RETRY_DELAY_MS,
+			},
+		);
+		if (release === "retry") return "retry";
+		if (release === "ignored") return "busy";
+		return "finished";
 	}
-	return "finished";
 }
 
 /**
@@ -451,7 +467,7 @@ async function pollVideoJob(
 	ctx: ActionCtx,
 	jobRecordId: Id<"openRouterVideoJobs">,
 	options: { budgetMs: number; intervalMs: number },
-): Promise<"finished" | "pending" | "busy"> {
+): Promise<"finished" | "pending" | "busy" | "retry"> {
 	const startedAt = Date.now();
 	for (;;) {
 		const record = await loadVideoJob(ctx, jobRecordId);
@@ -464,17 +480,29 @@ async function pollVideoJob(
 				jobRecordId,
 				message:
 					"This job was started on the previous video provider and can no longer be resumed. Generate the video again.",
-				target: record,
 			});
 			return "finished";
 		}
 		const check = await checkVideoJob(ref);
 		if (check.status === "failed") {
-			await failVideoJob(ctx, { jobRecordId, message: check.error, target: record });
+			await failVideoJob(ctx, { jobRecordId, message: check.error });
 			return "finished";
 		}
 		if (check.status === "completed") {
 			return await finalizeVideoJob(ctx, record, check);
+		}
+		if (Date.now() - record.createdAt >= VIDEO_JOB_MAX_AGE_MS) {
+			await failVideoJob(ctx, {
+				jobRecordId,
+				message:
+					"Video generation timed out after waiting over an hour. Generate the video again.",
+			});
+			return "finished";
+		}
+		if ((record.consecutivePollErrors ?? 0) > 0) {
+			await ctx.runMutation(internal.studio.internal.clearVideoPollErrors, {
+				jobRecordId,
+			});
 		}
 		if (Date.now() - startedAt + options.intervalMs >= options.budgetMs) {
 			return "pending";
@@ -484,34 +512,33 @@ async function pollVideoJob(
 }
 
 /**
- * After submit: with a webhook, return immediately and schedule a sparse
- * fallback check; without one, poll for one action budget and hand any
- * remainder to a continuation. Throws if the job failed in this action.
+ * After submit: with a webhook, return immediately (`createVideoJobRecord`
+ * already scheduled the fallback check atomically); without one, poll for
+ * one action budget and hand any remainder to a continuation. Throws if the
+ * job failed in this action.
  */
 async function driveSubmittedVideoJob(
 	ctx: ActionCtx,
 	submitted: { jobRecordId: Id<"openRouterVideoJobs">; usesWebhook: boolean },
 ): Promise<VideoGenerationResult> {
 	if (submitted.usesWebhook) {
-		await ctx.scheduler.runAfter(
-			VIDEO_WEBHOOK_FALLBACK_POLL_MS,
-			internal.studio.actions.continueVideoPoll,
-			{ jobRecordId: submitted.jobRecordId },
-		);
 		return "generating";
 	}
 	const outcome = await pollVideoJob(ctx, submitted.jobRecordId, {
 		budgetMs: POLL_RETRY_EVENT_MS,
 		intervalMs: VIDEO_POLLING_INTERVAL,
 	});
+	if (outcome === "retry") {
+		return "generating";
+	}
 	if (outcome !== "finished") {
 		// Still rendering (or another worker holds it) and this action is at its
-		// poll budget — hand it to a continuation with a fresh runtime budget.
-		await ctx.scheduler.runAfter(
-			outcome === "busy" ? VIDEO_WEBHOOK_FALLBACK_POLL_MS : 0,
-			internal.studio.actions.continueVideoPoll,
-			{ jobRecordId: submitted.jobRecordId },
-		);
+		// poll budget — replace the safety-net poll with the next scheduled run.
+		await ctx.runMutation(internal.studio.internal.armNextVideoPoll, {
+			jobRecordId: submitted.jobRecordId,
+			delayMs: outcome === "busy" ? VIDEO_WEBHOOK_FALLBACK_POLL_MS : 0,
+			resetPollErrors: outcome === "pending",
+		});
 		return "generating";
 	}
 	const record = await loadVideoJob(ctx, submitted.jobRecordId);
@@ -521,34 +548,44 @@ async function driveSubmittedVideoJob(
 	throw new Error(record?.errorMessage ?? "Video generation failed.");
 }
 
-/** Give up on a job whose status checks keep erroring after this long. */
-const VIDEO_JOB_ERROR_RETRY_WINDOW_MS = 6 * 60 * 60 * 1000;
-
 /**
- * Drive a freshly submitted job from the generate action. A status-check
- * error does not fail the (already paid) job: it is handed to the fallback
- * poller. Only a job that actually failed reports failure to the caller.
+ * Drive a freshly submitted job from the generate action. A transient
+ * status-check error does not fail the (already paid) job: it is handed to
+ * the fallback poller. Permanent status errors and real job failures report
+ * failure to the caller immediately.
  */
 async function settleSubmittedVideoJob(
 	ctx: ActionCtx,
 	submitted: { jobRecordId: Id<"openRouterVideoJobs">; usesWebhook: boolean },
-	onFailure: (message: string) => Promise<void>,
 ): Promise<VideoGenerationResult> {
 	try {
 		return await driveSubmittedVideoJob(ctx, submitted);
 	} catch (error) {
 		const record = await loadVideoJob(ctx, submitted.jobRecordId);
 		if (record && !TERMINAL_VIDEO_JOB_STATUSES.has(record.status)) {
-			await ctx.scheduler.runAfter(
-				VIDEO_WEBHOOK_FALLBACK_POLL_MS,
-				internal.studio.actions.continueVideoPoll,
-				{ jobRecordId: submitted.jobRecordId },
+			const message =
+				error instanceof Error ? error.message : "Video generation failed.";
+			if (isPermanentVideoStatusError(error)) {
+				await failVideoJob(ctx, {
+					jobRecordId: submitted.jobRecordId,
+					message,
+				});
+				throw error;
+			}
+			const outcome = await ctx.runMutation(
+				internal.studio.internal.recordVideoPollError,
+				{
+					jobRecordId: submitted.jobRecordId,
+					message,
+					retryDelayMs: VIDEO_WEBHOOK_FALLBACK_POLL_MS,
+					maxConsecutiveErrors: MAX_VIDEO_POLL_ERRORS,
+					maxJobAgeMs: VIDEO_JOB_MAX_AGE_MS,
+				},
 			);
-			return "generating";
+			if (outcome === "retry") {
+				return "generating";
+			}
 		}
-		await onFailure(
-			error instanceof Error ? error.message : "Video generation failed.",
-		);
 		throw error;
 	}
 }
@@ -618,9 +655,12 @@ function revisionAsPlannerOutput(revision: PlanRevision): NormalPlannerOutput {
 
 /** Planner budget + prompt knobs derived from a plan's current config. */
 function plannerSettings(videoParams: Doc<"shlokaPlans">["videoParams"]) {
-	const generateDuration = videoParams.generateDuration === true;
+	const normalized = isVideoModelId(videoParams.modelId)
+		? videoParams
+		: normalizePersistedPlanConfig(videoParams);
+	const generateDuration = normalized.generateDuration === true;
 	const { budget, modelId } = planBudgetFromConfig({
-		...videoParams,
+		...normalized,
 		generateDuration,
 	});
 	const profile = MODEL_CAPABILITY_PROFILES[modelId];
@@ -1009,7 +1049,9 @@ export const generateVideoForRun = action({
 		// NOT the user's current edits (those apply on the next revise/regenerate).
 		const used = revision.lastModelParamsUsed;
 		if (!isVideoModelId(used.modelId)) {
-			throw new Error("This plan uses an unsupported video model.");
+			throw new Error(
+				"This plan was generated for a model that is no longer offered. Regenerate the plan with a supported model first.",
+			);
 		}
 		const profile = MODEL_CAPABILITY_PROFILES[used.modelId];
 
@@ -1089,11 +1131,12 @@ export const generateVideoForRun = action({
 					]
 				: []),
 		];
+		const restoreStatus = restoredRunStatus(previousRunStatus, true);
 		const failPlan = async (message: string) => {
 			await ctx.runMutation(internal.studio.internal.failPlanVideoGeneration, {
 				planId: args.planId,
 				message,
-				restoreRunStatus: restoredRunStatus(previousRunStatus, true),
+				restoreRunStatus: restoreStatus,
 			});
 		};
 
@@ -1106,6 +1149,7 @@ export const generateVideoForRun = action({
 					planId: args.planId,
 					planRevisionIndex: args.revisionIndex,
 				},
+				restoreRunStatus: restoreStatus,
 				videoParams: parsedParams,
 				videoPrompt: videoScenesToMarkdown(
 					normalizeVideoScenes(revision.videoScenes),
@@ -1118,7 +1162,7 @@ export const generateVideoForRun = action({
 			);
 			throw error;
 		}
-		return await settleSubmittedVideoJob(ctx, submitted, failPlan);
+		return await settleSubmittedVideoJob(ctx, submitted);
 	},
 });
 
@@ -1372,18 +1416,19 @@ export const generateModelStudioVideo = action({
 			);
 			throw error;
 		}
-		return await settleSubmittedVideoJob(ctx, submitted, failRun);
+		return await settleSubmittedVideoJob(ctx, submitted);
 	},
 });
 
 // ── Poll continuation + webhook (self-rescheduling until terminal) ──────
 
 /**
- * Polling side of a video job. Without a webhook it polls for one action
- * budget and reschedules itself immediately; with a webhook it is only the
- * safety net for dropped / delayed deliveries — one status check per
- * scheduled run, every VIDEO_WEBHOOK_FALLBACK_POLL_MS. Scheduler-invoked
- * (no user auth), so it trusts the job record persisted at submit time.
+ * Polling side of a video job. Re-arms a successor BEFORE doing any network
+ * work so the chain survives a crash, timeout, or OOM. Without a webhook it
+ * polls for one action budget and replaces the safety-net successor with an
+ * immediate continuation; with a webhook it runs one status check per
+ * scheduled run every VIDEO_WEBHOOK_FALLBACK_POLL_MS. Terminal transitions
+ * cancel the pending successor atomically.
  */
 export const continueVideoPoll = internalAction({
 	args: {
@@ -1396,7 +1441,22 @@ export const continueVideoPoll = internalAction({
 			return null;
 		}
 		const webhook = Boolean(record.webhookSigningSecret);
-		let outcome: "finished" | "pending" | "busy";
+		// Pre-arm a successor before doing any work so a crash / OOM / action
+		// timeout never breaks the chain and leaves the run stuck.
+		const armed: Id<"_scheduled_functions"> | null = await ctx.runMutation(
+			internal.studio.internal.armNextVideoPoll,
+			{
+				jobRecordId: args.jobRecordId,
+				delayMs: webhook
+					? VIDEO_WEBHOOK_FALLBACK_POLL_MS
+					: POLL_SAFETY_NET_DELAY_MS,
+			},
+		);
+		if (!armed) {
+			return null;
+		}
+
+		let outcome: "finished" | "pending" | "busy" | "retry";
 		try {
 			outcome = await pollVideoJob(
 				ctx,
@@ -1406,30 +1466,36 @@ export const continueVideoPoll = internalAction({
 					: { budgetMs: POLL_RETRY_EVENT_MS, intervalMs: VIDEO_POLLING_INTERVAL },
 			);
 		} catch (error) {
-			if (Date.now() - record.createdAt < VIDEO_JOB_ERROR_RETRY_WINDOW_MS) {
-				await ctx.scheduler.runAfter(
-					VIDEO_WEBHOOK_FALLBACK_POLL_MS,
-					internal.studio.actions.continueVideoPoll,
-					{ jobRecordId: args.jobRecordId },
-				);
+			const message =
+				error instanceof Error ? error.message : "Video polling failed.";
+			if (isPermanentVideoStatusError(error)) {
+				await failVideoJob(ctx, {
+					jobRecordId: args.jobRecordId,
+					message,
+				});
 				return null;
 			}
-			await failVideoJob(ctx, {
+			await ctx.runMutation(internal.studio.internal.recordVideoPollError, {
 				jobRecordId: args.jobRecordId,
-				message:
-					error instanceof Error ? error.message : "Video polling failed.",
-				target: record,
+				message,
+				retryDelayMs: VIDEO_WEBHOOK_FALLBACK_POLL_MS,
+				maxConsecutiveErrors: MAX_VIDEO_POLL_ERRORS,
+				maxJobAgeMs: VIDEO_JOB_MAX_AGE_MS,
 			});
 			return null;
 		}
-		if (outcome === "finished") {
+		if (outcome === "finished" || outcome === "retry") {
+			// Terminal transitions cancelled the pre-armed successor; finalize
+			// retries already replaced it with a prompt retry poll.
 			return null;
 		}
-		await ctx.scheduler.runAfter(
-			webhook || outcome === "busy" ? VIDEO_WEBHOOK_FALLBACK_POLL_MS : 0,
-			internal.studio.actions.continueVideoPoll,
-			{ jobRecordId: args.jobRecordId },
-		);
+		if (!webhook) {
+			// Replace the 10.5-minute safety net with the actual next poll.
+			await ctx.runMutation(internal.studio.internal.armNextVideoPoll, {
+				jobRecordId: args.jobRecordId,
+				delayMs: outcome === "busy" ? VIDEO_WEBHOOK_FALLBACK_POLL_MS : 0,
+			});
+		}
 		return null;
 	},
 });
@@ -1438,7 +1504,7 @@ export const continueVideoPoll = internalAction({
  * Scheduled by the Gateway webhook receiver (convex/http.ts) after the
  * delivery's signature checks out. The payload only says the job reached a
  * terminal state, so this re-checks the status with the Gateway before
- * storing anything. Errors are left to the polling fallback.
+ * storing anything. Transient errors are left to the polling fallback.
  */
 export const handleVideoJobWebhook = internalAction({
 	args: {
@@ -1452,6 +1518,14 @@ export const handleVideoJobWebhook = internalAction({
 				intervalMs: 0,
 			});
 		} catch (error) {
+			if (isPermanentVideoStatusError(error)) {
+				await failVideoJob(ctx, {
+					jobRecordId: args.jobRecordId,
+					message:
+						error instanceof Error ? error.message : "Video polling failed.",
+				});
+				return null;
+			}
 			console.warn(
 				"Video webhook check failed; the polling fallback will retry.",
 				error instanceof Error ? error.message : error,

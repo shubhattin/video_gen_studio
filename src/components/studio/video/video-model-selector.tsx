@@ -24,6 +24,7 @@ import {
 	groupVideoModelsByFamily,
 	type LivePricingByModelId,
 	MODEL_CAPABILITY_PROFILES,
+	resolveVideoModelAudioPrice,
 	resolveVideoModelSortPrice,
 	sortVideoModelsByPrice,
 	VIDEO_MODEL_FAMILY_META,
@@ -133,13 +134,11 @@ function ModelRow({
 	const chips = capabilityChips(modelId);
 	const isSelected = modelId === value;
 	const durations = profile.supportedDurations;
-	const sortPrice = resolveVideoModelSortPrice(
-		modelId,
-		livePricingById?.get(modelId),
-	);
+	const live = livePricingById?.get(modelId);
+	const sortPrice = resolveVideoModelSortPrice(modelId, live);
 	const priceLabel = formatUsdPerSecond(sortPrice);
 	const audioPriceLabel = formatUsdPerSecond(
-		profile.fallbackEstimateUsdPerSecondWithAudio,
+		resolveVideoModelAudioPrice(modelId, live),
 	);
 	const familyLabel = VIDEO_MODEL_FAMILY_META[profile.family].label;
 

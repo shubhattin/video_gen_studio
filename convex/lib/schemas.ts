@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {
+	DEFAULT_VIDEO_MODEL_ID,
 	effectiveGenerateAudio,
 	isVideoModelId,
 	MODEL_CAPABILITY_PROFILES,
@@ -209,5 +210,28 @@ export function defaultVideoParams(modelId: VideoModelId): VideoParams {
 			: profile.resolutions[0],
 		durationSeconds: preferred ?? profile.supportedDurations[0],
 		generateAudio: profile.audioAlwaysOn === true,
+	};
+}
+
+/**
+ * Normalize a persisted plan config whose model may no longer be offered
+ * (e.g. Runway Gen-4.5 or Gemini Omni). Supported configs pass through;
+ * retired models fall back cleanly to the default model's defaults so
+ * regeneration and "new plan" never hit an unsupported-model dead end.
+ */
+export function normalizePersistedPlanConfig(
+	params: Partial<PlanVideoConfig> | null | undefined,
+): PlanVideoConfig {
+	if (params?.modelId && isVideoModelId(params.modelId)) {
+		const defaults = defaultVideoParams(params.modelId);
+		return {
+			...defaults,
+			...params,
+			modelId: params.modelId,
+		};
+	}
+	return {
+		...defaultVideoParams(DEFAULT_VIDEO_MODEL_ID),
+		generateDuration: params?.generateDuration === true,
 	};
 }

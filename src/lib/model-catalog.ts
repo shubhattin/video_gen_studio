@@ -8,6 +8,7 @@ export {
 	type CachedVideoModelPricing,
 	DEFAULT_VIDEO_MODEL_ID,
 	effectiveGenerateAudio,
+	estimateAudioUsdPerSecondFromGatewayPricing,
 	estimateUsdPerSecondFromGatewayPricing,
 	familyForVideoModel,
 	formatGatewayVideoPricing,
@@ -23,6 +24,7 @@ export {
 	PROMPT_METER_THRESHOLD_PERCENT,
 	REFERENCE_IMAGE_MODEL_ID,
 	type ResolutionLabel,
+	resolveVideoModelAudioPrice,
 	resolveVideoModelSortPrice,
 	sortVideoModelsByPrice,
 	VIDEO_MODEL_FAMILY_META,
@@ -34,6 +36,7 @@ export {
 export {
 	defaultImageConfig,
 	defaultVideoParams,
+	normalizePersistedPlanConfig,
 } from "../../convex/lib/schemas";
 
 /**

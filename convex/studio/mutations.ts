@@ -15,6 +15,7 @@ import {
 import {
 	defaultImageConfig,
 	defaultVideoParams,
+	normalizePersistedPlanConfig,
 	validateVideoParams,
 } from "../lib/schemas";
 import { normalizeVideoScenes } from "../lib/videoPlanMarkdown";
@@ -247,10 +248,7 @@ export const createPlan = mutation({
 			runId: args.runId,
 			attemptNumber,
 			status: "draft",
-			videoParams: activePlan?.videoParams ?? {
-				...defaultVideoParams(DEFAULT_VIDEO_MODEL_ID),
-				generateDuration: false,
-			},
+			videoParams: normalizePersistedPlanConfig(activePlan?.videoParams),
 			videoOutputIds: [],
 			createdAt: now,
 			updatedAt: now,

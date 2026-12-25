@@ -252,6 +252,10 @@ export function gatewayResolutionFor(
 		case "kling":
 			// Kling v3.0 ignores `resolution` (warns); Std/Pro mode decides.
 			return undefined;
+		case "google":
+			// Vertex Veo only maps landscape tier sizes (1280x720, 1920x1080,
+			// 3840x2160) and reads orientation from `aspectRatio`.
+			return sizeFrom(STANDARD_SIZES, resolution, "16:9");
 		case "alibaba":
 			return sizeFrom(ALIBABA_SIZES, resolution, aspectRatio);
 		case "minimax":
@@ -356,12 +360,13 @@ export function adaptVideoRequest(args: {
 		delete request.resolution;
 	}
 	// Wan 2.6 encodes the aspect ratio in its size and warns on `aspectRatio`;
-	// MiniMax derives it from the frame image when one is sent.
+	// MiniMax and Kling i2v derive it from the first-frame image.
 	if (
 		route.providerModelId === WAN_2_6_T2V_GATEWAY_ID ||
 		route.providerModelId === WAN_2_6_R2V_GATEWAY_ID ||
 		route.providerModelId === WAN_2_6_I2V_GATEWAY_ID ||
-		(profile.family === "minimax" && firstFrameUrl)
+		((profile.family === "minimax" || profile.family === "kling") &&
+			firstFrameUrl)
 	) {
 		delete request.aspectRatio;
 	}
@@ -421,7 +426,11 @@ export function estimateVideoCostUsd(params: VideoParams): number | null {
 			1_000_000
 		);
 	}
-	const flatRate = profile.usdPerSecondByResolution?.[resolution];
+	const flatRate =
+		validated.generateAudio && profile.supportsAudio
+			? (profile.usdPerSecondByResolutionWithAudio?.[resolution] ??
+				profile.usdPerSecondByResolution?.[resolution])
+			: profile.usdPerSecondByResolution?.[resolution];
 	if (flatRate != null) {
 		return flatRate * validated.durationSeconds;
 	}

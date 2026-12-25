@@ -150,6 +150,8 @@ export interface ModelCapabilityProfile {
 	videoTokenUsdPerMillion?: Partial<Record<ResolutionLabel, number>>;
 	/** Flat $/s by output resolution, for models whose rate varies by size. */
 	usdPerSecondByResolution?: Partial<Record<ResolutionLabel, number>>;
+	/** Optional with-audio $/s by resolution; defaults to base rate if omitted. */
+	usdPerSecondByResolutionWithAudio?: Partial<Record<ResolutionLabel, number>>;
 }
 
 /**
@@ -228,8 +230,10 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		maxPromptChars: 2000,
 		pricingNotes:
 			"$0.03/s silent · $0.05/s with audio at 720p · $0.05 / $0.08 at 1080p.",
-		fallbackEstimateUsdPerSecond: 0.05,
-		fallbackEstimateUsdPerSecondWithAudio: 0.08,
+		fallbackEstimateUsdPerSecond: 0.03,
+		fallbackEstimateUsdPerSecondWithAudio: 0.05,
+		usdPerSecondByResolution: { "720p": 0.03, "1080p": 0.05 },
+		usdPerSecondByResolutionWithAudio: { "720p": 0.05, "1080p": 0.08 },
 	},
 	"bytedance/seedance-2.0-fast": {
 		id: "bytedance/seedance-2.0-fast",
@@ -655,6 +659,32 @@ export function estimateUsdPerSecondFromGatewayPricing(
 	return null;
 }
 
+/**
+ * Comparable with-audio USD/second from live Gateway pricing, matched to the
+ * same reference resolution (720p / 768p) as `estimateUsdPerSecondFromGatewayPricing`.
+ */
+export function estimateAudioUsdPerSecondFromGatewayPricing(
+	pricing: GatewayVideoPricing | null | undefined,
+	options: { mode?: string } = {},
+): number | null {
+	if (!pricing) {
+		return null;
+	}
+	const rows = durationRows(pricing, options.mode);
+	if (rows.length === 0) {
+		return null;
+	}
+	const at = (resolution: string | undefined) =>
+		rows.filter((row) => row.resolution === resolution);
+	const audioRow = (candidates: typeof rows) =>
+		candidates.find((row) => row.audio === true);
+	for (const resolution of REFERENCE_PRICE_RESOLUTIONS) {
+		const match = audioRow(at(resolution));
+		if (match) return match.cost;
+	}
+	return audioRow(at(undefined))?.cost ?? null;
+}
+
 function formatUsd(value: number) {
 	return `$${value.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}`;
 }
@@ -702,6 +732,18 @@ export function resolveVideoModelSortPrice(
 		}) ??
 		MODEL_CAPABILITY_PROFILES[modelId].fallbackEstimateUsdPerSecond ??
 		Number.POSITIVE_INFINITY
+	);
+}
+
+/** With-audio $/s at the reference resolution, from live pricing or profile fallback. */
+export function resolveVideoModelAudioPrice(
+	modelId: VideoModelId,
+	live?: CachedVideoModelPricing | null,
+): number | undefined {
+	return (
+		estimateAudioUsdPerSecondFromGatewayPricing(live?.pricing, {
+			mode: live?.mode,
+		}) ?? MODEL_CAPABILITY_PROFILES[modelId].fallbackEstimateUsdPerSecondWithAudio
 	);
 }
 

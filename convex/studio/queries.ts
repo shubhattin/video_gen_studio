@@ -714,25 +714,34 @@ export const getStaticModelCatalog = query({
 	},
 });
 
+async function readCachedVideoCatalog(ctx: QueryCtx) {
+	await requireAdmin(ctx);
+	const cached = await ctx.db.query("catalogCache").first();
+	if (!cached || cached.key !== VIDEO_CATALOG_CACHE_KEY) {
+		return null;
+	}
+	try {
+		return {
+			fetchedAt: cached.fetchedAt,
+			models: JSON.parse(cached.payload),
+		};
+	} catch {
+		return null;
+	}
+}
+
 /** Live Gateway video pricing; null when missing or cached by an older build. */
 export const getCachedVideoCatalog = query({
 	args: {},
 	returns: v.union(v.null(), v.any()),
-	handler: async (ctx) => {
-		await requireAdmin(ctx);
-		const cached = await ctx.db.query("catalogCache").first();
-		if (!cached || cached.key !== VIDEO_CATALOG_CACHE_KEY) {
-			return null;
-		}
-		try {
-			return {
-				fetchedAt: cached.fetchedAt,
-				models: JSON.parse(cached.payload),
-			};
-		} catch {
-			return null;
-		}
-	},
+	handler: readCachedVideoCatalog,
+});
+
+/** @deprecated Temporary alias so open tabs survive a rolling deploy. */
+export const getCachedOpenRouterCatalog = query({
+	args: {},
+	returns: v.union(v.null(), v.any()),
+	handler: readCachedVideoCatalog,
 });
 
 export const objectKeyInGallery = internalQuery({

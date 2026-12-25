@@ -106,6 +106,36 @@ function gatewayMetadata(providerMetadata: unknown): {
 
 // ── Vercel AI Gateway ───────────────────────────────────────────────────
 
+const VIDEO_START_TIMEOUT_MS = 60 * 1000;
+const VIDEO_STATUS_TIMEOUT_MS = 30 * 1000;
+const VIDEO_DOWNLOAD_TIMEOUT_MS = 2 * 60 * 1000;
+const GENERATION_COST_TIMEOUT_MS = 10 * 1000;
+const CATALOG_FETCH_TIMEOUT_MS = 30 * 1000;
+
+/**
+ * True when a status-check error will not succeed on retry (bad API key,
+ * unknown/invalid job, malformed stored operation). Network glitches,
+ * timeouts, 408, 429 and 5xx are transient and return false.
+ */
+export function isPermanentVideoStatusError(error: unknown): boolean {
+	if (error instanceof SyntaxError) {
+		return true;
+	}
+	if (!error || typeof error !== "object") {
+		return false;
+	}
+	const statusCode = (error as { statusCode?: unknown }).statusCode;
+	if (typeof statusCode === "number") {
+		return (
+			statusCode >= 400 &&
+			statusCode < 500 &&
+			statusCode !== 408 &&
+			statusCode !== 429
+		);
+	}
+	return false;
+}
+
 async function startGatewayVideoJob(
 	request: AdaptedVideoRequest,
 	options: { webhookUrl?: string },
@@ -141,6 +171,7 @@ async function startGatewayVideoJob(
 			? { providerOptions: request.providerOptions }
 			: {}),
 		...(options.webhookUrl ? { webhookUrl: options.webhookUrl } : {}),
+		abortSignal: AbortSignal.timeout(VIDEO_START_TIMEOUT_MS),
 	});
 	const { asyncJob } = gatewayMetadata(result.providerMetadata);
 	const operationJobId = (result.operation as { gatewayJobId?: unknown } | null)
@@ -167,7 +198,10 @@ async function startGatewayVideoJob(
 async function checkGatewayVideoJob(job: VideoJobRef): Promise<VideoJobCheck> {
 	const status = await experimental_getVideoStatus(
 		getGatewayProvider().videoModel(job.providerModelId),
-		{ operation: JSON.parse(job.operationJson) },
+		{
+			operation: JSON.parse(job.operationJson),
+			abortSignal: AbortSignal.timeout(VIDEO_STATUS_TIMEOUT_MS),
+		},
 	);
 	const meta = gatewayMetadata(status.providerMetadata);
 	if (status.status === "pending") {
@@ -213,6 +247,16 @@ async function checkGatewayVideoJob(job: VideoJobRef): Promise<VideoJobCheck> {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+function withRequestTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	const timeout = new Promise<never>((_, reject) => {
+		timer = setTimeout(() => reject(new Error("Request timed out.")), ms);
+	});
+	return Promise.race([promise, timeout]).finally(() => {
+		if (timer !== undefined) clearTimeout(timer);
+	});
+}
+
 /**
  * Billed cost of a Gateway generation. Video status responses carry no cost,
  * but the generation record does (`totalCost`, verified to match the
@@ -224,9 +268,12 @@ export async function fetchGatewayGenerationCostUsd(
 ): Promise<number | undefined> {
 	for (let attempt = 0; attempt < attempts; attempt++) {
 		try {
-			const info = await getGatewayProvider().getGenerationInfo({
-				id: generationId,
-			});
+			const info = await withRequestTimeout(
+				getGatewayProvider().getGenerationInfo({
+					id: generationId,
+				}),
+				GENERATION_COST_TIMEOUT_MS,
+			);
 			const cost = toFiniteNumber(
 				(info as { totalCost?: unknown }).totalCost,
 			);
@@ -259,7 +306,9 @@ export async function downloadVideoOutput(
 		return { bytes: output.bytes, mimeType: output.mediaType || "video/mp4" };
 	}
 	// Gateway / provider-hosted URLs are pre-signed: a plain GET, no auth header.
-	const response = await fetch(output.url);
+	const response = await fetch(output.url, {
+		signal: AbortSignal.timeout(VIDEO_DOWNLOAD_TIMEOUT_MS),
+	});
 	if (!response.ok) {
 		throw new Error(`Video download failed (HTTP ${response.status}).`);
 	}
@@ -281,7 +330,9 @@ export const GATEWAY_MODELS_URL = "https://ai-gateway.vercel.sh/v1/models";
 export async function fetchGatewayVideoModels(): Promise<
 	Array<{ id: string; type?: string; pricing?: unknown }>
 > {
-	const response = await fetch(GATEWAY_MODELS_URL);
+	const response = await fetch(GATEWAY_MODELS_URL, {
+		signal: AbortSignal.timeout(CATALOG_FETCH_TIMEOUT_MS),
+	});
 	if (!response.ok) {
 		throw new Error(`Model catalog request failed (HTTP ${response.status}).`);
 	}

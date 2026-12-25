@@ -197,19 +197,24 @@ export function ModelStudio({ runId }: ModelStudioProps) {
 	// biome-ignore lint/correctness/useExhaustiveDependencies: Hydrate only when run changes.
 	useEffect(() => {
 		if (!run) return;
-		const modelId = isVideoModelId(run.selectedModelId ?? "")
+		const supported = isVideoModelId(run.selectedModelId ?? "");
+		const modelId = supported
 			? (run.selectedModelId as VideoModelId)
 			: DEFAULT_VIDEO_MODEL_ID;
 		setSelectedModel(modelId);
 		setPrompt(run.prompt ?? "");
 		setImageSize(run.imageSize ?? "1024x1536");
 		setImageQuality(run.imageQuality ?? "medium");
-		setVideoConfig({
-			...defaultVideoParams(modelId),
-			...run.videoParams,
-			modelId,
-			prompt: undefined,
-		} as VideoConfigState);
+		setVideoConfig(
+			supported
+				? ({
+						...defaultVideoParams(modelId),
+						...run.videoParams,
+						modelId,
+						prompt: undefined,
+					} as VideoConfigState)
+				: defaultVideoParams(modelId),
+		);
 	}, [run?._id]);
 
 	const { gatewayById, livePricingById } = useMemo(
@@ -653,6 +658,20 @@ export function ModelStudio({ runId }: ModelStudioProps) {
 
 				<div className="flex flex-col gap-3 border-t border-border/80 pt-5">
 					<h2 className="font-heading text-lg font-semibold">Generate video</h2>
+					{run?.status === "failed" && run.lastError && !anyBusy ? (
+						<Alert
+							variant="destructive"
+							className="border-destructive/40 bg-destructive/5 py-3"
+						>
+							<AlertTriangle className="size-4" />
+							<AlertTitle className="text-sm">
+								Last generation failed
+							</AlertTitle>
+							<AlertDescription className="text-xs leading-relaxed">
+								{run.lastError}
+							</AlertDescription>
+						</Alert>
+					) : null}
 					<AnimatePresence initial={false}>
 						{isPromptOverLimit ? (
 							<motion.div

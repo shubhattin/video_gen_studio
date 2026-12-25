@@ -627,6 +627,9 @@ function ShlokaStudioPage() {
 	}, [activePlan?.status, activeRevision, videoConfig]);
 
 	const hasDivergence = divergenceFields.length > 0;
+	const activeRevisionUsesRetiredModel = Boolean(
+		activeRevision && !isVideoModelId(activeRevision.lastModelParamsUsed.modelId),
+	);
 
 	// Rendered inside the plan preview header so Regenerate / Copy / Edit sit
 	// on one line. Only shown when a generated plan actually exists.
@@ -1048,6 +1051,13 @@ function ShlokaStudioPage() {
 													<h2 className="font-heading text-lg font-semibold">
 														Generate video
 													</h2>
+													{activeRevisionUsesRetiredModel ? (
+														<p className="text-xs text-amber-700 dark:text-amber-300">
+															This plan was written for a retired video model.
+															Regenerate the plan above to switch to a supported
+															model before generating a new clip.
+														</p>
+													) : null}
 													<VideoGenerateConfirm
 														config={
 															hasDivergence && activeRevision
@@ -1065,7 +1075,11 @@ function ShlokaStudioPage() {
 														}
 														sourceLabel={generateSourceLabel}
 														className="min-h-11"
-														disabled={anyBusy || !activeRevision}
+														disabled={
+															anyBusy ||
+															!activeRevision ||
+															activeRevisionUsesRetiredModel
+														}
 														generating={videoBusy}
 														triggerLabel={`Generate video — ${planName}${revisionSuffix(revisionIndex, revisions.length)}`}
 														onConfirm={onGenerateVideo}

@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
 	type CachedVideoModelPricing,
+	estimateAudioUsdPerSecondFromGatewayPricing,
 	estimateUsdPerSecondFromGatewayPricing,
 	isVideoModelId,
 	formatGatewayVideoPricing,
 	type GatewayVideoPricing,
+	resolveVideoModelAudioPrice,
 	resolveVideoModelSortPrice,
 	sortVideoModelsByPrice,
 	toFiniteNumber,
@@ -13,6 +15,7 @@ import {
 } from "./modelCatalog";
 import {
 	defaultVideoParams,
+	normalizePersistedPlanConfig,
 	planConfigDiverges,
 	validateVideoParams,
 } from "./schemas";
@@ -22,6 +25,7 @@ import {
 	gatewayResolutionFor,
 	resolveVideoRoute,
 } from "./videoAdapters";
+import { isPermanentVideoStatusError } from "./videoProviders";
 
 const baseParams = {
 	aspectRatio: "9:16",
@@ -138,10 +142,58 @@ describe("live Gateway duration pricing", () => {
 		expect(toFiniteNumber(null)).toBeUndefined();
 	});
 
-	it("uses the 720p silent rate (or 768p for MiniMax)", () => {
+	it("uses the 720p silent rate (or 768p for MiniMax) and matching audio rate", () => {
 		expect(estimateUsdPerSecondFromGatewayPricing(HAPPYWAN_PRICING)).toBe(0.1);
 		expect(estimateUsdPerSecondFromGatewayPricing(VEO_LITE_PRICING)).toBe(0.03);
+		expect(estimateAudioUsdPerSecondFromGatewayPricing(VEO_LITE_PRICING)).toBe(
+			0.05,
+		);
 		expect(estimateUsdPerSecondFromGatewayPricing(MINIMAX_PRICING)).toBe(0.08);
+		expect(
+			resolveVideoModelSortPrice("google/veo-3.1-lite", {
+				id: "google/veo-3.1-lite",
+				gatewayModelId: "google/veo-3.1-lite-generate-001",
+				pricing: VEO_LITE_PRICING,
+			}),
+		).toBe(0.03);
+		expect(
+			resolveVideoModelAudioPrice("google/veo-3.1-lite", {
+				id: "google/veo-3.1-lite",
+				gatewayModelId: "google/veo-3.1-lite-generate-001",
+				pricing: VEO_LITE_PRICING,
+			}),
+		).toBe(0.05);
+		// Fallback (before live catalog loads) also uses consistent 720p rates.
+		expect(resolveVideoModelSortPrice("google/veo-3.1-lite")).toBe(0.03);
+		expect(resolveVideoModelAudioPrice("google/veo-3.1-lite")).toBe(0.05);
+		// Per-resolution cost estimates for Veo 3.1 Lite (720p & 1080p, silent & audio).
+		expect(
+			estimateVideoCostUsd({
+				...baseParams,
+				modelId: "google/veo-3.1-lite",
+				resolution: "720p",
+				durationSeconds: 4,
+				generateAudio: false,
+			}),
+		).toBeCloseTo(0.12, 6);
+		expect(
+			estimateVideoCostUsd({
+				...baseParams,
+				modelId: "google/veo-3.1-lite",
+				resolution: "720p",
+				durationSeconds: 4,
+				generateAudio: true,
+			}),
+		).toBeCloseTo(0.2, 6);
+		expect(
+			estimateVideoCostUsd({
+				...baseParams,
+				modelId: "google/veo-3.1-lite",
+				resolution: "1080p",
+				durationSeconds: 4,
+				generateAudio: true,
+			}),
+		).toBeCloseTo(0.32, 6);
 	});
 
 	it("filters Kling rows by Std / Pro mode and skips voice control", () => {
@@ -223,12 +275,16 @@ describe("Gateway resolution sizes", () => {
 		expect(gatewayResolutionFor("alibaba/wan-2.6", "720p", "9:16")).toBe("720x1280");
 	});
 
-	it("uses standard sizes elsewhere and MiniMax 768P for 720p", () => {
+	it("uses landscape tier sizes for Veo, standard sizes for Seedance, and 768P for MiniMax", () => {
 		expect(gatewayResolutionFor("bytedance/seedance-2.5", "480p", "16:9")).toBe(
 			"854x480",
 		);
+		// Vertex Veo only accepts 16:9 tier sizes and takes portrait from aspectRatio.
+		expect(gatewayResolutionFor("google/veo-3.1-lite", "720p", "9:16")).toBe(
+			"1280x720",
+		);
 		expect(gatewayResolutionFor("google/veo-3.1-lite", "1080p", "9:16")).toBe(
-			"1080x1920",
+			"1920x1080",
 		);
 		expect(gatewayResolutionFor("minimax/hailuo-3-max", "720p", "16:9")).toBe(
 			"1366x768",
@@ -260,7 +316,7 @@ describe("adaptVideoRequest", () => {
 		expect(request.providerOptions).toBeUndefined();
 	});
 
-	it("sends Kling mode, negative prompt and cfg scale; no resolution", () => {
+	it("sends Kling mode, negative prompt and cfg scale; omits resolution and i2v aspectRatio", () => {
 		const { request } = adaptVideoRequest({
 			params: {
 				...defaultVideoParams("kwaivgi/kling-v3.0-pro"),
@@ -274,11 +330,19 @@ describe("adaptVideoRequest", () => {
 		});
 		expect(request.route.providerModelId).toBe("klingai/kling-v3.0-i2v");
 		expect(request.resolution).toBeUndefined();
+		expect(request.aspectRatio).toBeUndefined();
 		expect(request.generateAudio).toBe(true);
 		expect(request.lastFrameUrl).toBe("https://r2.example/last.png");
 		expect(request.providerOptions).toEqual({
 			klingai: { mode: "pro", negativePrompt: "blur", cfgScale: 0.5 },
 		});
+
+		const t2v = adaptVideoRequest({
+			params: defaultVideoParams("kwaivgi/kling-v3.0-std"),
+			fallbackPrompt: "Temple bells.",
+		});
+		expect(t2v.request.route.providerModelId).toBe("klingai/kling-v3.0-t2v");
+		expect(t2v.request.aspectRatio).toBe("9:16");
 	});
 
 	it("routes Wan 2.6 by inputs and omits the aspect ratio", () => {
@@ -354,7 +418,35 @@ describe("models no longer offered", () => {
 			expect(
 				estimateVideoCostUsd({ ...baseParams, modelId, durationSeconds: 5 }),
 			).toBeNull();
+			// Persisted plans on retired models normalize cleanly to the default model.
+			const normalized = normalizePersistedPlanConfig({
+				modelId,
+				aspectRatio: "16:9",
+				resolution: "360p",
+				durationSeconds: 3,
+				generateDuration: true,
+			});
+			expect(normalized.modelId).toBe("alibaba/happywan");
+			expect(normalized.resolution).toBe("720p");
+			expect(normalized.generateDuration).toBe(true);
+			expect(() => validateVideoParams(normalized)).not.toThrow();
 		}
+	});
+});
+
+describe("status error classification", () => {
+	it("treats 4xx (except 408/429) and SyntaxError as permanent, 5xx/429/network as transient", () => {
+		expect(isPermanentVideoStatusError({ statusCode: 400 })).toBe(true);
+		expect(isPermanentVideoStatusError({ statusCode: 401 })).toBe(true);
+		expect(isPermanentVideoStatusError({ statusCode: 403 })).toBe(true);
+		expect(isPermanentVideoStatusError({ statusCode: 404 })).toBe(true);
+		expect(isPermanentVideoStatusError(new SyntaxError("bad json"))).toBe(true);
+
+		expect(isPermanentVideoStatusError({ statusCode: 408 })).toBe(false);
+		expect(isPermanentVideoStatusError({ statusCode: 429 })).toBe(false);
+		expect(isPermanentVideoStatusError({ statusCode: 500 })).toBe(false);
+		expect(isPermanentVideoStatusError({ statusCode: 503 })).toBe(false);
+		expect(isPermanentVideoStatusError(new Error("socket hang up"))).toBe(false);
 	});
 });
 

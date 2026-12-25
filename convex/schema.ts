@@ -230,7 +230,8 @@ export default defineSchema({
 		createdAt: v.number(),
 	})
 		.index("by_createdAt", ["createdAt"])
-		.index("by_objectKey", ["objectKey"]),
+		.index("by_objectKey", ["objectKey"])
+		.index("by_openRouterJobId", ["openRouterJobId"]),
 
 	galleryAudios: defineTable({
 		objectKey: v.string(),
@@ -289,6 +290,19 @@ export default defineSchema({
 		webhookSigningSecret: v.optional(v.string()),
 		/** Lease taken while one worker downloads + stores the finished video. */
 		finalizingAt: v.optional(v.number()),
+		/** Owner of the current lease; only that worker may release it. */
+		finalizeToken: v.optional(v.string()),
+		/** Failed download / store attempts; the job fails after a few. */
+		finalizeAttempts: v.optional(v.number()),
+		/** Consecutive transient status-check errors; reset on a clean poll. */
+		consecutivePollErrors: v.optional(v.number()),
+		/**
+		 * The one pending `continueVideoPoll` for this job. Re-armed by every
+		 * poll before it does any work, so a poll that dies still has a successor.
+		 */
+		nextPollId: v.optional(v.id("_scheduled_functions")),
+		/** Shloka run status to restore if the job fails. */
+		restoreRunStatus: v.optional(runStatusValidator),
 		generationId: v.optional(v.string()),
 		errorMessage: v.optional(v.string()),
 		runId: v.optional(v.id("generationRuns")),

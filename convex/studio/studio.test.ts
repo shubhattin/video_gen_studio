@@ -26,18 +26,27 @@ vi.mock("../lib/providers", () => ({
 }));
 
 const checkVideoJobMock = vi.hoisted(() => vi.fn());
-vi.mock("../lib/videoProviders", () => ({
-	checkVideoJob: checkVideoJobMock,
-	downloadVideoOutput: async (output: { kind: string; bytes?: Uint8Array }) => ({
-		bytes: output.bytes ?? new Uint8Array([1, 2, 3]),
-		mimeType: "video/mp4",
-	}),
-	fetchGatewayGenerationCostUsd: async () => 0.1,
-	fetchGatewayVideoModels: async () => [],
-	startVideoJob: async () => {
-		throw new Error("startVideoJob should not be called in unit tests");
-	},
-}));
+const startVideoJobMock = vi.hoisted(() => vi.fn());
+const downloadVideoOutputMock = vi.hoisted(() => vi.fn());
+vi.mock("../lib/videoProviders", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../lib/videoProviders")>();
+	return {
+		...actual,
+		checkVideoJob: checkVideoJobMock,
+		downloadVideoOutput: (...args: unknown[]) =>
+			downloadVideoOutputMock.getMockImplementation()
+				? downloadVideoOutputMock(...args)
+				: Promise.resolve({
+						bytes:
+							((args[0] as { bytes?: Uint8Array } | undefined)?.bytes) ??
+							new Uint8Array([1, 2, 3]),
+						mimeType: "video/mp4",
+					}),
+		fetchGatewayGenerationCostUsd: async () => 0.1,
+		fetchGatewayVideoModels: async () => [],
+		startVideoJob: startVideoJobMock,
+	};
+});
 
 vi.mock("../lib/r2", () => ({
 	buildStudioObjectKey: ({
@@ -1100,10 +1109,11 @@ describe("async video jobs (webhook + polling fallback)", () => {
 		expect(checkVideoJobMock).not.toHaveBeenCalled();
 	});
 
-	it("stores a webhook-completed video exactly once", async () => {
+	it("stores a webhook-completed video exactly once and clears signing secret + fallback poll", async () => {
 		vi.useFakeTimers();
 		try {
 			checkVideoJobMock.mockReset();
+			downloadVideoOutputMock.mockReset();
 			checkVideoJobMock.mockResolvedValue({
 				status: "completed",
 				output: { kind: "bytes", bytes: new Uint8Array([9, 9]), mediaType: "video/mp4" },
@@ -1111,9 +1121,18 @@ describe("async video jobs (webhook + polling fallback)", () => {
 				warnings: [],
 			});
 			const { t, runId, jobId, jobRecordId } = await setupJob();
+			// Arm a pending fallback poll just like submitVideoJob does.
+			const pollId = await t.mutation(internal.studio.internal.armNextVideoPoll, {
+				jobRecordId,
+				delayMs: 60_000,
+			});
+			expect(pollId).toBeTruthy();
 
 			expect((await deliver(t, jobId)).status).toBe(204);
-			await t.finishAllScheduledFunctions(vi.runAllTimers);
+			// Advance only past the immediate webhook handler (not the +60s fallback
+			// poll) so we verify completion cancels the pending fallback poll.
+			vi.advanceTimersByTime(1000);
+			await t.finishInProgressScheduledFunctions();
 
 			const videos = await galleryVideos(t);
 			expect(videos).toHaveLength(1);
@@ -1130,13 +1149,23 @@ describe("async video jobs (webhook + polling fallback)", () => {
 			});
 			expect(job?.status).toBe("completed");
 			expect(job?.finalizingAt).toBeUndefined();
+			expect(job?.finalizeToken).toBeUndefined();
+			expect(job?.webhookSigningSecret).toBeUndefined();
+			expect(job?.nextPollId).toBeUndefined();
+			const scheduled = await t.run((ctx) =>
+				ctx.db.system.get("_scheduled_functions", pollId!),
+			);
+			expect(scheduled?.state.kind).toBe("canceled");
 			const run = await t.query(api.studio.queries.getModelStudioRun, { runId });
 			expect(run?.status).toBe("completed");
 			expect(run?.videos).toHaveLength(1);
 
-			// A retried delivery and the fallback poller are both no-ops now.
+			// A retried delivery (even after secret removal) and the fallback poller are both no-ops now.
 			expect((await deliver(t, jobId)).status).toBe(204);
-			await t.finishAllScheduledFunctions(vi.runAllTimers);
+			// Advance only past the immediate webhook handler (not the +60s fallback
+			// poll) so we verify completion cancels the pending fallback poll.
+			vi.advanceTimersByTime(1000);
+			await t.finishInProgressScheduledFunctions();
 			await t.action(internal.studio.actions.continueVideoPoll, { jobRecordId });
 			expect(await galleryVideos(t)).toHaveLength(1);
 			expect(checkVideoJobMock).toHaveBeenCalledTimes(1);
@@ -1146,45 +1175,82 @@ describe("async video jobs (webhook + polling fallback)", () => {
 	});
 
 	it("lets the polling fallback finish a job whose webhook never arrived", async () => {
-		checkVideoJobMock.mockReset();
-		checkVideoJobMock.mockResolvedValueOnce({ status: "pending" });
-		checkVideoJobMock.mockResolvedValueOnce({
-			status: "completed",
-			output: { kind: "bytes", bytes: new Uint8Array([1]), mediaType: "video/mp4" },
-			warnings: [],
-		});
-		const { t, jobRecordId } = await setupJob({ jobId: "job_poll" });
-		// Webhook jobs: one status check per scheduled run.
-		await t.action(internal.studio.actions.continueVideoPoll, { jobRecordId });
-		expect(await galleryVideos(t)).toHaveLength(0);
-		await t.action(internal.studio.actions.continueVideoPoll, { jobRecordId });
-		expect(await galleryVideos(t)).toHaveLength(1);
+		vi.useFakeTimers();
+		try {
+			checkVideoJobMock.mockReset();
+			downloadVideoOutputMock.mockReset();
+			checkVideoJobMock.mockResolvedValueOnce({ status: "pending" });
+			checkVideoJobMock.mockResolvedValueOnce({
+				status: "completed",
+				output: { kind: "bytes", bytes: new Uint8Array([1]), mediaType: "video/mp4" },
+				warnings: [],
+			});
+			const { t, jobRecordId } = await setupJob({ jobId: "job_poll" });
+			// Webhook jobs: one status check per scheduled run, pre-arming the next poll.
+			await t.action(internal.studio.actions.continueVideoPoll, { jobRecordId });
+			expect(await galleryVideos(t)).toHaveLength(0);
+			const afterPending = await t.query(internal.studio.queries.getVideoJobDoc, {
+				jobRecordId,
+			});
+			expect(afterPending?.nextPollId).toBeTruthy();
+
+			await t.action(internal.studio.actions.continueVideoPoll, { jobRecordId });
+			expect(await galleryVideos(t)).toHaveLength(1);
+			const afterComplete = await t.query(internal.studio.queries.getVideoJobDoc, {
+				jobRecordId,
+			});
+			expect(afterComplete?.status).toBe("completed");
+			expect(afterComplete?.nextPollId).toBeUndefined();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
-	it("records provider failures on the job and the run", async () => {
+	it("records provider failures on the job and the run and clears signing secret", async () => {
 		checkVideoJobMock.mockReset();
+		downloadVideoOutputMock.mockReset();
 		checkVideoJobMock.mockResolvedValue({ status: "failed", error: "Content blocked" });
 		const { t, runId, jobRecordId } = await setupJob({ jobId: "job_fail" });
 		await t.action(internal.studio.actions.handleVideoJobWebhook, { jobRecordId });
 		const job = await t.query(internal.studio.queries.getVideoJobDoc, { jobRecordId });
 		expect(job).toMatchObject({ status: "failed", errorMessage: "Content blocked" });
+		expect(job?.webhookSigningSecret).toBeUndefined();
 		const run = await t.query(api.studio.queries.getModelStudioRun, { runId });
 		expect(run?.status).toBe("failed");
+		expect(run?.lastError).toBe("Content blocked");
 	});
 
-	it("leases finalization and never downgrades a finished job", async () => {
+	it("leases finalization with an owner token and never downgrades a finished job", async () => {
 		const { t, jobRecordId } = await setupJob({ jobId: "job_lease" });
-		const claim = () =>
-			t.mutation(internal.studio.internal.claimVideoJobCompletion, { jobRecordId });
-		expect(await claim()).toBe("claimed");
-		expect(await claim()).toBe("busy");
+		const claim = (token: string) =>
+			t.mutation(internal.studio.internal.claimVideoJobCompletion, {
+				jobRecordId,
+				token,
+			});
+		expect(await claim("worker-a")).toBe("claimed");
+		expect(await claim("worker-b")).toBe("busy");
+
+		// A stale/wrong token cannot release or fail the active lease owner.
+		expect(
+			await t.mutation(internal.studio.internal.releaseVideoJobFinalizing, {
+				jobRecordId,
+				token: "worker-stale",
+				errorMessage: "late timeout",
+				maxAttempts: 1,
+				retryDelayMs: 15_000,
+			}),
+		).toBe("ignored");
+		let job = await t.query(internal.studio.queries.getVideoJobDoc, { jobRecordId });
+		expect(job?.status).toBe("pending");
+		expect(job?.finalizeToken).toBe("worker-a");
+
 		expect(
 			await t.mutation(internal.studio.internal.setVideoJobStatus, {
 				jobRecordId,
 				status: "completed",
 			}),
 		).toBe(true);
-		expect(await claim()).toBe("done");
+		expect(await claim("worker-c")).toBe("done");
 		expect(
 			await t.mutation(internal.studio.internal.setVideoJobStatus, {
 				jobRecordId,
@@ -1192,8 +1258,324 @@ describe("async video jobs (webhook + polling fallback)", () => {
 				errorMessage: "late failure",
 			}),
 		).toBe(false);
-		const job = await t.query(internal.studio.queries.getVideoJobDoc, { jobRecordId });
+		job = await t.query(internal.studio.queries.getVideoJobDoc, { jobRecordId });
 		expect(job?.status).toBe("completed");
+		expect(job?.webhookSigningSecret).toBeUndefined();
+	});
+
+	it("retries transient download errors instead of losing a paid clip, then fails after max attempts", async () => {
+		vi.useFakeTimers();
+		try {
+			checkVideoJobMock.mockReset();
+			downloadVideoOutputMock.mockReset();
+			checkVideoJobMock.mockResolvedValue({
+				status: "completed",
+				output: { kind: "url", url: "https://cdn.example/clip.mp4", mediaType: "video/mp4" },
+				generationId: "gen_retry",
+				warnings: [],
+			});
+			downloadVideoOutputMock
+				.mockRejectedValueOnce(new Error("Video download failed (HTTP 503)."))
+				.mockResolvedValueOnce({
+					bytes: new Uint8Array([7, 7, 7]),
+					mimeType: "video/mp4",
+				});
+
+			const { t, runId, jobRecordId } = await setupJob({ jobId: "job_dl_retry" });
+			await t.action(internal.studio.actions.handleVideoJobWebhook, { jobRecordId });
+
+			let job = await t.query(internal.studio.queries.getVideoJobDoc, { jobRecordId });
+			expect(job?.status).toBe("pending");
+			expect(job?.finalizingAt).toBeUndefined();
+			expect(job?.finalizeAttempts).toBe(1);
+			expect(job?.nextPollId).toBeTruthy();
+			expect(await galleryVideos(t)).toHaveLength(0);
+
+			// Scheduled retry picks it up and stores the video.
+			await t.finishAllScheduledFunctions(vi.runAllTimers);
+			expect(await galleryVideos(t)).toHaveLength(1);
+			job = await t.query(internal.studio.queries.getVideoJobDoc, { jobRecordId });
+			expect(job?.status).toBe("completed");
+			const run = await t.query(api.studio.queries.getModelStudioRun, { runId });
+			expect(run?.status).toBe("completed");
+
+			// Exhausting all 3 attempts marks the job and run failed.
+			downloadVideoOutputMock.mockReset();
+			downloadVideoOutputMock.mockRejectedValue(
+				new Error("Video download failed (HTTP 503)."),
+			);
+			const second = await setupJob({ jobId: "job_dl_exhaust" });
+			await second.t.action(internal.studio.actions.handleVideoJobWebhook, {
+				jobRecordId: second.jobRecordId,
+			});
+			await second.t.finishAllScheduledFunctions(vi.runAllTimers);
+			const failedJob = await second.t.query(
+				internal.studio.queries.getVideoJobDoc,
+				{ jobRecordId: second.jobRecordId },
+			);
+			expect(failedJob?.status).toBe("failed");
+			expect(failedJob?.errorMessage).toContain("HTTP 503");
+			const failedRun = await second.t.query(
+				api.studio.queries.getModelStudioRun,
+				{ runId: second.runId },
+			);
+			expect(failedRun?.status).toBe("failed");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("fails immediately on permanent status errors and bounds transient retries / pending age", async () => {
+		vi.useFakeTimers();
+		try {
+			// Permanent 404 fails on the first check without rescheduling.
+			checkVideoJobMock.mockReset();
+			checkVideoJobMock.mockRejectedValueOnce(
+				Object.assign(new Error("Job not found"), { statusCode: 404 }),
+			);
+			const perm = await setupJob({ jobId: "job_perm_404" });
+			await perm.t.action(internal.studio.actions.continueVideoPoll, {
+				jobRecordId: perm.jobRecordId,
+			});
+			const permJob = await perm.t.query(internal.studio.queries.getVideoJobDoc, {
+				jobRecordId: perm.jobRecordId,
+			});
+			expect(permJob?.status).toBe("failed");
+			expect(permJob?.nextPollId).toBeUndefined();
+			expect(checkVideoJobMock).toHaveBeenCalledTimes(1);
+
+			// Transient 503 retries up to MAX_VIDEO_POLL_ERRORS (10) and then fails.
+			checkVideoJobMock.mockReset();
+			checkVideoJobMock.mockRejectedValue(
+				Object.assign(new Error("Gateway unavailable"), { statusCode: 503 }),
+			);
+			const trans = await setupJob({ jobId: "job_trans_503" });
+			await trans.t.action(internal.studio.actions.continueVideoPoll, {
+				jobRecordId: trans.jobRecordId,
+			});
+			await trans.t.finishAllScheduledFunctions(vi.runAllTimers);
+			const transJob = await trans.t.query(internal.studio.queries.getVideoJobDoc, {
+				jobRecordId: trans.jobRecordId,
+			});
+			expect(transJob?.status).toBe("failed");
+			expect(checkVideoJobMock).toHaveBeenCalledTimes(10);
+
+			// A job that stays pending past 1 hour times out cleanly.
+			checkVideoJobMock.mockReset();
+			checkVideoJobMock.mockResolvedValue({ status: "pending" });
+			const aged = await setupJob({ jobId: "job_aged" });
+			await aged.t.run(async (ctx) => {
+				await ctx.db.patch(aged.jobRecordId, {
+					createdAt: Date.now() - 61 * 60 * 1000,
+				});
+			});
+			await aged.t.action(internal.studio.actions.continueVideoPoll, {
+				jobRecordId: aged.jobRecordId,
+			});
+			const agedJob = await aged.t.query(internal.studio.queries.getVideoJobDoc, {
+				jobRecordId: aged.jobRecordId,
+			});
+			expect(agedJob?.status).toBe("failed");
+			expect(agedJob?.errorMessage).toMatch(/timed out/i);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("drives generateVideoForRun in webhook mode and restores image_ready on failure", async () => {
+		vi.useFakeTimers();
+		const previousSiteUrl = process.env.CONVEX_SITE_URL;
+		process.env.CONVEX_SITE_URL = "https://studio.convex.site";
+		try {
+			startVideoJobMock.mockReset();
+			checkVideoJobMock.mockReset();
+			downloadVideoOutputMock.mockReset();
+			startVideoJobMock.mockResolvedValue({
+				provider: "vercel-ai-gateway",
+				providerModelId: "bytedance/seedance-2.5",
+				jobId: "job_shloka_wh",
+				operationJson: JSON.stringify({ gatewayJobId: "job_shloka_wh" }),
+				providerStatus: "queued",
+				webhookSigningSecret: SECRET,
+				warnings: [],
+			});
+			checkVideoJobMock.mockResolvedValue({
+				status: "failed",
+				error: "Safety filter triggered",
+			});
+
+			const { t, runId, planId } = await createRunWithPlan();
+			await t.mutation(internal.studio.internal.commitPlanRevision, {
+				...ROOT_TURN,
+				planId,
+			});
+			// Attach a generated image so the run is in `image_ready` before generating.
+			await t.mutation(internal.studio.internal.insertGalleryImage, {
+				runId,
+				objectKey: "studio/gallery/images/frame.png",
+				meta: { mimeType: "image/png", bytes: 4 },
+				source: "generated",
+			});
+			expect((await t.query(api.studio.queries.getRun, { runId }))?.status).toBe(
+				"image_ready",
+			);
+
+			const outcome = await t.action(api.studio.actions.generateVideoForRun, {
+				runId,
+				planId,
+				revisionIndex: 0,
+			});
+			expect(outcome).toBe("generating");
+			expect(startVideoJobMock).toHaveBeenCalledWith(
+				expect.objectContaining({ modelId: "bytedance/seedance-2.5" }),
+				{ webhookUrl: "https://studio.convex.site/webhooks/video" },
+			);
+
+			// Deliver the webhook; failure must restore `image_ready`, not `plan_ready`.
+			expect((await deliver(t, "job_shloka_wh")).status).toBe(204);
+			await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+			const run = await t.query(api.studio.queries.getRun, { runId });
+			expect(run?.status).toBe("image_ready");
+			expect(run?.lastError).toBe("Safety filter triggered");
+			const plan = await t.query(api.studio.queries.getPlan, { runId, planId });
+			expect(plan?.lastError).toBe("Safety filter triggered");
+		} finally {
+			if (previousSiteUrl === undefined) {
+				delete process.env.CONVEX_SITE_URL;
+			} else {
+				process.env.CONVEX_SITE_URL = previousSiteUrl;
+			}
+			vi.useRealTimers();
+		}
+	});
+
+	it("drives generateVideoForRun without a webhook and hands off on transient status errors", async () => {
+		vi.useFakeTimers();
+		const previousSiteUrl = process.env.CONVEX_SITE_URL;
+		delete process.env.CONVEX_SITE_URL;
+		try {
+			startVideoJobMock.mockReset();
+			checkVideoJobMock.mockReset();
+			downloadVideoOutputMock.mockReset();
+			startVideoJobMock.mockResolvedValue({
+				provider: "vercel-ai-gateway",
+				providerModelId: "bytedance/seedance-2.5",
+				jobId: "job_shloka_nowh",
+				operationJson: JSON.stringify({ gatewayJobId: "job_shloka_nowh" }),
+				providerStatus: "queued",
+				warnings: [],
+			});
+			// First status check in the generate action hits a transient 503;
+			// continuation poll then completes it.
+			checkVideoJobMock
+				.mockRejectedValueOnce(
+					Object.assign(new Error("Temporary 503"), { statusCode: 503 }),
+				)
+				.mockResolvedValueOnce({
+					status: "completed",
+					output: { kind: "bytes", bytes: new Uint8Array([4, 5]), mediaType: "video/mp4" },
+					generationId: "gen_nowh",
+					warnings: [],
+				});
+
+			const { t, runId, planId } = await createRunWithPlan();
+			await t.mutation(internal.studio.internal.commitPlanRevision, {
+				...ROOT_TURN,
+				planId,
+			});
+
+			const outcome = await t.action(api.studio.actions.generateVideoForRun, {
+				runId,
+				planId,
+				revisionIndex: 0,
+			});
+			expect(outcome).toBe("generating");
+			expect(startVideoJobMock).toHaveBeenCalledWith(expect.anything(), {
+				webhookUrl: undefined,
+			});
+
+			await t.finishAllScheduledFunctions(vi.runAllTimers);
+			const plan = await t.query(api.studio.queries.getPlan, { runId, planId });
+			expect(plan?.videos).toHaveLength(1);
+			const run = await t.query(api.studio.queries.getRun, { runId });
+			expect(run?.status).toBe("completed");
+		} finally {
+			if (previousSiteUrl === undefined) {
+				delete process.env.CONVEX_SITE_URL;
+			} else {
+				process.env.CONVEX_SITE_URL = previousSiteUrl;
+			}
+			vi.useRealTimers();
+		}
+	});
+
+	it("recovers plans saved on retired models (Omni / Runway) on regenerate and createPlan", async () => {
+		const { t, runId, planId } = await createRunWithPlan();
+		await t.mutation(api.studio.mutations.updateDraft, {
+			runId,
+			plannerPromptSelection: { kind: "default" },
+		});
+		// Simulate an existing DB plan saved before Omni was dropped.
+		await t.run(async (ctx) => {
+			await ctx.db.patch(planId, {
+				videoParams: {
+					modelId: "google/gemini-omni-1.2-flash",
+					aspectRatio: "9:16",
+					resolution: "360p",
+					durationSeconds: 5,
+					generateAudio: true,
+					generateDuration: false,
+				},
+			});
+		});
+
+		// Creating a new plan must normalize to HappyWan instead of copying the dead model.
+		const newPlanId = await t.mutation(api.studio.mutations.createPlan, { runId });
+		const newPlan = await t.query(api.studio.queries.getPlan, {
+			runId,
+			planId: newPlanId,
+		});
+		expect(newPlan?.videoParams.modelId).toBe("alibaba/happywan");
+		expect(newPlan?.videoParams.resolution).toBe("720p");
+
+		// Regenerating the legacy Omni plan itself normalizes and commits cleanly.
+		generateTextMock.mockReset();
+		generateTextMock.mockResolvedValue({
+			output: {
+				kind: "single-clip",
+				expectedIdealVideoDuration: null,
+				imagePrompt: "Warm temple courtyard bathed in dawn light",
+				videoScenes: [{ ...SCENE, audio: null }],
+				generalVideoInstructions: "No text overlays.",
+			},
+			warnings: [],
+		});
+		await t.action(api.studio.actions.planShlokaRun, { runId, planId });
+		const regenerated = await t.query(api.studio.queries.getPlan, {
+			runId,
+			planId,
+		});
+		expect(regenerated?.status).toBe("ready");
+		expect(regenerated?.videoParams.modelId).toBe("alibaba/happywan");
+		expect(regenerated?.activeRevision?.lastModelParamsUsed.modelId).toBe(
+			"alibaba/happywan",
+		);
+	});
+
+	it("keeps getCachedOpenRouterCatalog as an alias of getCachedVideoCatalog", async () => {
+		const t = adminConvex();
+		await t.mutation(internal.studio.internal.setCatalogCache, {
+			payload: JSON.stringify([{ id: "alibaba/happywan", pricing: {} }]),
+			fetchedAt: 12345,
+		});
+		const primary = await t.query(api.studio.queries.getCachedVideoCatalog, {});
+		const alias = await t.query(
+			api.studio.queries.getCachedOpenRouterCatalog,
+			{},
+		);
+		expect(alias).toEqual(primary);
+		expect(alias?.fetchedAt).toBe(12345);
 	});
 
 	it("fails jobs left over from the previous provider instead of polling them", async () => {
