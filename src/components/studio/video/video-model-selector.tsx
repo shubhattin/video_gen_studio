@@ -20,7 +20,9 @@ import {
 	PopoverTrigger,
 } from "#/components/ui/popover";
 import {
+	type CachedVideoModelPricing,
 	groupVideoModelsByFamily,
+	type LivePricingByModelId,
 	MODEL_CAPABILITY_PROFILES,
 	resolveVideoModelSortPrice,
 	sortVideoModelsByPrice,
@@ -38,8 +40,8 @@ type VideoModelSelectorProps = {
 	value: VideoModelId;
 	onValueChange: (modelId: VideoModelId) => void;
 	gatewayPricingById?: Map<string, GatewayPricing>;
-	/** Live OpenRouter `pricing_skus` by model id — drives cheapest-first sort. */
-	pricingSkusById?: Map<string, Record<string, string>>;
+	/** Live Vercel AI Gateway pricing by model id — drives cheapest-first sort. */
+	livePricingById?: Map<string, CachedVideoModelPricing>;
 	disabled?: boolean;
 	className?: string;
 };
@@ -50,10 +52,10 @@ function providerForModel(modelId: VideoModelId): string {
 	const [provider] = modelId.split("/");
 	if (provider === "google") return "google";
 	if (provider === "alibaba") return "alibaba";
-	if (provider === "runway") return "runway";
-	if (provider === "bytedance") return "openrouter";
-	if (provider === "kwaivgi") return "openrouter";
-	return "openrouter";
+	if (provider === "bytedance") return "bytedance";
+	if (provider === "kwaivgi") return "klingai";
+	if (provider === "minimax") return "minimax";
+	return "vercel";
 }
 
 function capabilityChips(modelId: VideoModelId) {
@@ -115,7 +117,7 @@ function ModelRow({
 	onValueChange,
 	onClose,
 	gatewayPricingById,
-	pricingSkusById,
+	livePricingById,
 	searchExtra = "",
 }: {
 	modelId: VideoModelId;
@@ -123,7 +125,7 @@ function ModelRow({
 	onValueChange: (modelId: VideoModelId) => void;
 	onClose: () => void;
 	gatewayPricingById?: Map<string, GatewayPricing>;
-	pricingSkusById?: Map<string, Record<string, string>>;
+	livePricingById?: Map<string, CachedVideoModelPricing>;
 	searchExtra?: string;
 }) {
 	const profile = MODEL_CAPABILITY_PROFILES[modelId];
@@ -133,7 +135,7 @@ function ModelRow({
 	const durations = profile.supportedDurations;
 	const sortPrice = resolveVideoModelSortPrice(
 		modelId,
-		pricingSkusById?.get(modelId),
+		livePricingById?.get(modelId),
 	);
 	const priceLabel = formatUsdPerSecond(sortPrice);
 	const audioPriceLabel = formatUsdPerSecond(
@@ -221,7 +223,7 @@ export function VideoModelSelector({
 	value,
 	onValueChange,
 	gatewayPricingById,
-	pricingSkusById,
+	livePricingById,
 	disabled,
 	className,
 }: VideoModelSelectorProps) {
@@ -230,17 +232,15 @@ export function VideoModelSelector({
 	const [search, setSearch] = useState("");
 
 	const pricingByModelId = useMemo(() => {
-		if (!pricingSkusById || pricingSkusById.size === 0) {
+		if (!livePricingById || livePricingById.size === 0) {
 			return undefined;
 		}
-		const record: Partial<
-			Record<string, Record<string, string> | null | undefined>
-		> = {};
-		for (const [id, skus] of pricingSkusById) {
-			record[id] = skus;
+		const record: LivePricingByModelId = {};
+		for (const [id, pricing] of livePricingById) {
+			record[id] = pricing;
 		}
 		return record;
-	}, [pricingSkusById]);
+	}, [livePricingById]);
 
 	const flatSorted = useMemo(
 		() => sortVideoModelsByPrice(undefined, pricingByModelId),
@@ -376,7 +376,7 @@ export function VideoModelSelector({
 										onValueChange={onValueChange}
 										onClose={() => setOpen(false)}
 										gatewayPricingById={gatewayPricingById}
-										pricingSkusById={pricingSkusById}
+										livePricingById={livePricingById}
 									/>
 								))}
 							</CommandGroup>
@@ -391,7 +391,7 @@ export function VideoModelSelector({
 											onValueChange={onValueChange}
 											onClose={() => setOpen(false)}
 											gatewayPricingById={gatewayPricingById}
-											pricingSkusById={pricingSkusById}
+											livePricingById={livePricingById}
 											searchExtra={group.label}
 										/>
 									))}

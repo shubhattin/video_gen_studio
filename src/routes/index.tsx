@@ -46,9 +46,11 @@ import {
 	withSignedUrl,
 } from "#/hooks/use-signed-media-urls";
 import {
+	buildLivePricingMaps,
 	DEFAULT_VIDEO_MODEL_ID,
 	defaultVideoParams,
 	effectiveGenerateAudio,
+	isVideoModelId,
 	MODEL_CAPABILITY_PROFILES,
 	type VideoModelId,
 } from "#/lib/model-catalog";
@@ -113,7 +115,7 @@ function ShlokaStudioPage() {
 		kind: "video",
 	});
 	const templates: SystemPromptTemplate[] | undefined = templateDocs;
-	const catalog = useQuery(api.studio.queries.getCachedOpenRouterCatalog);
+	const catalog = useQuery(api.studio.queries.getCachedVideoCatalog);
 	const refreshCatalog = useAction(api.studio.actions.refreshModelCatalog);
 
 	const createDraft = useMutation(api.studio.mutations.createShlokaDraft);
@@ -233,24 +235,10 @@ function ShlokaStudioPage() {
 		}
 	}, [catalog, refreshCatalog]);
 
-	const { gatewayById, pricingSkusById } = useMemo(() => {
-		const gateway = new Map<string, { input?: string; output?: string }>();
-		const skus = new Map<string, Record<string, string>>();
-		if (catalog?.models) {
-			for (const model of catalog.models as Array<{
-				id: string;
-				pricing_skus?: Record<string, string>;
-			}>) {
-				if (model.pricing_skus) {
-					skus.set(model.id, model.pricing_skus);
-					gateway.set(model.id, {
-						output: Object.values(model.pricing_skus)[0],
-					});
-				}
-			}
-		}
-		return { gatewayById: gateway, pricingSkusById: skus };
-	}, [catalog]);
+	const { gatewayById, livePricingById } = useMemo(
+		() => buildLivePricingMaps(catalog?.models),
+		[catalog],
+	);
 
 	// Hydrate local draft state when the selected run changes.
 	// biome-ignore lint/correctness/useExhaustiveDependencies: Hydrate the local draft only when the selected run changes.
@@ -304,8 +292,16 @@ function ShlokaStudioPage() {
 			return;
 		}
 		const params = activePlan.videoParams ?? {};
+		if (!isVideoModelId(params.modelId ?? "")) {
+			// Plan saved on a model that is no longer offered — start from the default.
+			setVideoConfig({
+				...defaultVideoParams(DEFAULT_VIDEO_MODEL_ID),
+				generateDuration: params.generateDuration === true,
+			});
+			return;
+		}
 		setVideoConfig({
-			modelId: (params.modelId as VideoModelId) ?? DEFAULT_VIDEO_MODEL_ID,
+			modelId: params.modelId as VideoModelId,
 			aspectRatio: params.aspectRatio ?? "9:16",
 			resolution: params.resolution ?? "720p",
 			durationSeconds: params.durationSeconds ?? 8,
@@ -530,8 +526,19 @@ function ShlokaStudioPage() {
 		setBusyStage("video");
 		try {
 			await ensureRun();
-			await generateVideo({ runId, planId: activePlanId, revisionIndex });
-			notifyStudioSuccess("Video clip saved", "Added to this plan.");
+			const result = await generateVideo({
+				runId,
+				planId: activePlanId,
+				revisionIndex,
+			});
+			if (result === "completed") {
+				notifyStudioSuccess("Video clip saved", "Added to this plan.");
+			} else {
+				notifyStudioSuccess(
+					"Video is rendering",
+					"It will appear in this plan when it finishes.",
+				);
+			}
 		} catch (error) {
 			notifyStudioError("Video generation failed", error);
 		} finally {
@@ -805,7 +812,7 @@ function ShlokaStudioPage() {
 											<VideoModelSelector
 												value={videoConfig.modelId as VideoModelId}
 												gatewayPricingById={gatewayById}
-												pricingSkusById={pricingSkusById}
+												livePricingById={livePricingById}
 												disabled={anyBusy}
 												onValueChange={onModelChange}
 											/>

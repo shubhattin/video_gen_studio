@@ -1,3 +1,9 @@
+/**
+ * App-level video model catalog. These IDs are stored on plans, runs and
+ * gallery videos and shown in the UI; `videoAdapters.ts` maps each one onto
+ * the exact Vercel AI Gateway model ID (`gatewayModelIds.ts`) or, for Gemini
+ * Omni (a language model on the Gateway), OpenRouter.
+ */
 export const VIDEO_MODEL_IDS = [
 	"alibaba/wan-2.6",
 	"alibaba/wan-2.7",
@@ -11,7 +17,6 @@ export const VIDEO_MODEL_IDS = [
 	"kwaivgi/kling-v3.0-pro",
 	"kwaivgi/kling-v3.0-std",
 	"minimax/hailuo-3-max",
-	"runway/gen-4.5",
 ] as const;
 
 export type VideoModelId = (typeof VIDEO_MODEL_IDS)[number];
@@ -24,8 +29,7 @@ export type VideoModelFamily =
 	| "bytedance"
 	| "kling"
 	| "alibaba"
-	| "minimax"
-	| "runway";
+	| "minimax";
 
 export const VIDEO_MODEL_FAMILY_META: Record<
 	VideoModelFamily,
@@ -36,22 +40,18 @@ export const VIDEO_MODEL_FAMILY_META: Record<
 	kling: { label: "Kling", order: 3 },
 	alibaba: { label: "Alibaba", order: 4 },
 	minimax: { label: "MiniMax", order: 5 },
-	runway: { label: "Runway", order: 6 },
 };
 
-// export const PLANNER_MODEL_ID = "openai/gpt-5.6-sol";
-// export const PLANNER_MODEL_ID = "anthropic/claude-fable-5";
-// export const PLANNER_MODEL_ID = "anthropic/claude-opus-5.5";
+export {
+	PLANNER_MODEL_ID,
+	TITLE_MODEL_ID,
+	VIDEO_PROMPT_SUMMARIZER_MODEL_ID,
+} from "./gatewayModelIds";
+
 /**
- * Script-writing model: Shloka plans (reference image prompt + video scenes),
- * plan revisions and audio song scripts.
- */
-export const PLANNER_MODEL_ID = "google/gemini-4-neon";
-/**
- * OpenRouter unified reasoning effort for planner / reasoning LLM calls.
- * Sent as `reasoning.effort` — OpenRouter maps this for both OpenAI
- * (native effort) and Anthropic (budget_tokens / output_config.effort).
- * @see https://openrouter.ai/docs/guides/best-practices/reasoning-tokens
+ * Reasoning effort for planner / reasoning LLM calls. Sent as the AI SDK
+ * top-level `reasoning` call option; Vercel AI Gateway maps it onto each
+ * provider's native control (OpenAI effort, Gemini thinking level, …).
  */
 export type LlmReasoningLevel =
 	| "none"
@@ -61,29 +61,31 @@ export type LlmReasoningLevel =
 	| "high"
 	| "xhigh";
 export const LLM_REASONING_LEVEL: LlmReasoningLevel = "low";
-/** Fast, no-reasoning model used to summarize a run into a short title. */
-export const TITLE_MODEL_ID = "openai/gpt-6-luna";
-/** Same luna model — compress over-limit provider video prompts. */
-export const VIDEO_PROMPT_SUMMARIZER_MODEL_ID = TITLE_MODEL_ID;
 /** Title / prompt-compression calls: keep reasoning off. */
 export const LLM_NO_REASONING_LEVEL: LlmReasoningLevel = "none";
 
-// Image Gen 
+// Image Gen
 // export const REFERENCE_IMAGE_MODEL_ID = "gpt-image-2";
 export const REFERENCE_IMAGE_MODEL_ID = "gpt-image-2.5-sunburst";
 
 /** Show character counter/meter in Model Studio when prompt usage >= this % of model limit. */
 export const PROMPT_METER_THRESHOLD_PERCENT = 93;
-/** video polling attempts for Openrouter Video API */
+/** Interval between status checks while an action polls a video job in-process. */
 export const VIDEO_POLLING_INTERVAL = 4000;
 /**
- * Max time ONE action spends polling an OpenRouter video job before it
- * schedules a continuation action and exits. Convex Node actions die at
- * 10 minutes; an 8-minute poll window leaves headroom for submit + download
- * + R2 upload + DB writes. Continuations reschedule indefinitely until the
- * job reaches a terminal state, so expensive generations are never wasted.
+ * Max time ONE action spends polling a video job before it schedules a
+ * continuation action and exits. Convex Node actions die at 10 minutes; an
+ * 8-minute poll window leaves headroom for submit + download + R2 upload +
+ * DB writes. Continuations reschedule indefinitely until the job reaches a
+ * terminal state, so expensive generations are never wasted.
  */
 export const POLL_RETRY_EVENT_MS = 8 * 60 * 1000;
+/**
+ * When the Gateway will call our webhook on completion, the polling fallback
+ * only checks this often (one status call per scheduled action) instead of
+ * holding an action open — it exists to catch dropped or delayed webhooks.
+ */
+export const VIDEO_WEBHOOK_FALLBACK_POLL_MS = 60 * 1000;
 
 export type AspectRatio =
 	| "16:9"
@@ -99,7 +101,12 @@ export type ResolutionLabel = "360p" | "480p" | "720p" | "1080p" | "4K";
 export type ImageQuality = "low" | "medium" | "high" | "auto";
 export type ImageSize = "1024x1024" | "1024x1536" | "1536x1024";
 
-/** Capabilities sourced from GET /api/v1/videos/models (OpenRouter). */
+/**
+ * Capabilities cross-checked against the Vercel AI Gateway catalog
+ * (GET https://ai-gateway.vercel.sh/v1/models → `video_capabilities`) and the
+ * Gateway / provider docs. Gemini Omni (served through OpenRouter) is checked
+ * against OpenRouter's GET /api/v1/videos/models.
+ */
 export interface ModelCapabilityProfile {
 	id: VideoModelId;
 	displayName: string;
@@ -113,22 +120,21 @@ export interface ModelCapabilityProfile {
 	maxInputReferences: number;
 	aspectRatios: AspectRatio[];
 	resolutions: ResolutionLabel[];
-	/** Exact allowed durations from OpenRouter `supported_durations`. */
+	/** Exact allowed durations (`supported_durations_seconds`). */
 	supportedDurations: number[];
 	supportsAudio: boolean;
 	/**
-	 * Model always renders an audio track and rejects `generate_audio: false`
-	 * (Gemini Omni). Audio is forced on and `generate_audio` is not sent.
+	 * Model always renders an audio track (Gemini Omni, Wan 2.7). Audio is
+	 * forced on and no audio flag is sent to the provider.
 	 */
 	audioAlwaysOn?: boolean;
 	supportsSeed: boolean;
 	supportsNegativePrompt: boolean;
 	passthroughParams: string[];
 	/**
-	 * Upstream provider prompt character limit. Sourced from each provider's
-	 * API docs (not OpenRouter — https://openrouter.ai/api/v1/videos/models
-	 * exposes no prompt-limit field). Verification links are in the
-	 * per-model comments below.
+	 * Upstream provider prompt character limit, from each provider's API docs
+	 * (and the Gateway's `input_limits.text.max_chars` where published).
+	 * Verification links are in the per-model comments below.
 	 */
 	maxPromptChars: number;
 	pricingNotes: string;
@@ -138,8 +144,8 @@ export interface ModelCapabilityProfile {
 	fallbackEstimateUsdPerSecondWithAudio?: number;
 	/**
 	 * Token-billed models (Seedance): USD per 1M video tokens by output
-	 * resolution, mirroring OpenRouter `pricing_skus` (`video_tokens`,
-	 * `video_tokens_1080p`, `video_tokens_4k`). Audio does not change the rate.
+	 * resolution, mirroring the Gateway's `pricing.video_token_pricing`
+	 * (`no_video_input` tier). Audio does not change the rate.
 	 * When set, `fallbackEstimateUsdPerSecond` is the 720p rate.
 	 */
 	videoTokenUsdPerMillion?: Partial<Record<ResolutionLabel, number>>;
@@ -149,12 +155,13 @@ export interface ModelCapabilityProfile {
 
 /**
  * Output pixels per frame used by token-billed (Seedance) video pricing.
+ * Seedance renders 480p as 864×480 (verified on a real output file).
  * 16:9 and 9:16 share the same count; other aspect ratios are approximated.
  */
 export const VIDEO_TOKEN_PIXELS_BY_RESOLUTION: Record<ResolutionLabel, number> =
 	{
 		"360p": 640 * 360,
-		"480p": 854 * 480,
+		"480p": 864 * 480,
 		"720p": 1280 * 720,
 		"1080p": 1920 * 1080,
 		"4K": 3840 * 2160,
@@ -166,8 +173,9 @@ export const VIDEO_TOKEN_REFERENCE_RESOLUTION: ResolutionLabel = "720p";
 
 /**
  * Billed video tokens for one clip: (w·h / 1024) × frames, frames = 24·s + 1.
- * Verified against real OpenRouter bills (Seedance 2.0 Fast 720p:
- * 4s → 87,300 tokens = $0.36666; 8s → 173,700 tokens = $0.72954).
+ * Verified against real provider bills (Seedance 2.0 Fast 720p:
+ * 4s → 87,300 tokens; 8s → 173,700 tokens; Seedance v1.0 Pro Fast 480p:
+ * 2s → 19,845 tokens).
  */
 export function videoTokensForClip(
 	resolution: ResolutionLabel,
@@ -197,12 +205,14 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 	"google/veo-3.1-lite": {
 		id: "google/veo-3.1-lite",
 		displayName: "Veo 3.1 Lite",
-		description: "Faster/cheaper Veo 3.1 variant for draft shorts.",
+		description:
+			"Faster/cheaper Veo 3.1 variant for draft shorts (text-to-video only).",
 		family: "google",
 		requiresFirstFrame: false,
 		supportsTextToVideo: true,
-		supportsFirstFrame: true,
-		supportsLastFrame: true,
+		// Vercel AI Gateway docs: "Veo 3.1 Lite supports text-to-video only."
+		supportsFirstFrame: false,
+		supportsLastFrame: false,
 		supportsInputReferences: false,
 		maxInputReferences: 0,
 		aspectRatios: ["16:9", "9:16"],
@@ -211,18 +221,14 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		supportsAudio: true,
 		supportsSeed: true,
 		supportsNegativePrompt: true,
-		passthroughParams: [
-			"personGeneration",
-			"negativePrompt",
-			"conditioningScale",
-			"enhancePrompt",
-		],
+		passthroughParams: ["personGeneration", "negativePrompt", "enhancePrompt"],
 		// Google caps Veo 3 / 3.1 (incl. Lite) text input at 1,024 TOKENS, not
 		// chars (Gemini API Veo model card: https://ai.google.dev/gemini-api/docs/veo).
 		// English is ~4 chars/token, but transliterated Sanskrit / IAST
 		// tokenizes at ~2–3 chars/token, so 2,000 chars stays safely under the cap.
 		maxPromptChars: 2000,
-		pricingNotes: "~$0.03–0.05/s silent · ~$0.05–0.08/s with audio.",
+		pricingNotes:
+			"$0.03/s silent · $0.05/s with audio at 720p · $0.05 / $0.08 at 1080p.",
 		fallbackEstimateUsdPerSecond: 0.05,
 		fallbackEstimateUsdPerSecondWithAudio: 0.08,
 	},
@@ -289,9 +295,9 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		// https://docs.byteplus.com/en/docs/ModelArk/1520757
 		maxPromptChars: 4000,
 		pricingNotes:
-			"Token-based: ~$0.040/s at 480p · ~$0.091/s at 720p ($4.2 / 1M video tokens).",
-		fallbackEstimateUsdPerSecond: 0.0907,
-		videoTokenUsdPerMillion: { "480p": 4.2, "720p": 4.2 },
+			"Token-based: ~$0.054/s at 480p · ~$0.121/s at 720p ($5.6 / 1M video tokens).",
+		fallbackEstimateUsdPerSecond: 0.12096,
+		videoTokenUsdPerMillion: { "480p": 5.6, "720p": 5.6 },
 	},
 	"bytedance/seedance-2.0": {
 		id: "bytedance/seedance-2.0",
@@ -318,7 +324,7 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		// https://docs.byteplus.com/en/docs/ModelArk/1520757
 		maxPromptChars: 4000,
 		pricingNotes:
-			"Token-based: ~$0.067/s 480p · ~$0.151/s 720p · ~$0.374/s 1080p · ~$0.778/s 4K.",
+			"Token-based: ~$0.068/s 480p · ~$0.151/s 720p · ~$0.374/s 1080p · ~$0.778/s 4K.",
 		fallbackEstimateUsdPerSecond: 0.1512,
 		videoTokenUsdPerMillion: {
 			"480p": 7,
@@ -338,7 +344,8 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		supportsFirstFrame: true,
 		supportsLastFrame: true,
 		supportsInputReferences: true,
-		// OpenRouter lists no count; same as Seedance 2.5 until verified.
+		// The Gateway accepts up to 30 images; 9 keeps requests (and the UI)
+		// manageable, same as Seedance 2.5.
 		maxInputReferences: 9,
 		aspectRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
 		resolutions: ["720p", "1080p", "4K"],
@@ -346,7 +353,7 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		supportsAudio: true,
 		supportsSeed: true,
 		supportsNegativePrompt: false,
-		passthroughParams: ["watermark", "output_format"],
+		passthroughParams: ["watermark"],
 		// BytePlus ModelArk documents no hard prompt cap; same 4,000-char
 		// ceiling as the other Seedance models.
 		maxPromptChars: 4000,
@@ -373,14 +380,14 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		supportsAudio: true,
 		supportsSeed: true,
 		supportsNegativePrompt: false,
-		passthroughParams: ["watermark", "req_key", "output_format"],
+		passthroughParams: ["watermark"],
 		// BytePlus ModelArk (Seedance upstream) documents no hard prompt cap for
 		// video (checked 2026-11). 4,000 chars (~600–700 English words) is our
 		// own conservative ceiling; prompt guides note long prompts dilute detail.
 		// https://docs.byteplus.com/en/docs/ModelArk/1520757
 		maxPromptChars: 4000,
 		pricingNotes:
-			"Token-based: ~$0.103/s 480p · ~$0.231/s 720p · ~$0.569/s 1080p ($10.7 / $11.7 per 1M video tokens).",
+			"Token-based: ~$0.104/s 480p · ~$0.231/s 720p · ~$0.569/s 1080p ($10.7 / $11.7 per 1M video tokens).",
 		fallbackEstimateUsdPerSecond: 0.2311,
 		videoTokenUsdPerMillion: { "480p": 10.7, "720p": 10.7, "1080p": 11.7 },
 	},
@@ -401,13 +408,13 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		supportsAudio: true,
 		supportsSeed: false,
 		supportsNegativePrompt: true,
-		passthroughParams: ["negative_prompt", "cfg_scale"],
+		passthroughParams: ["negativePrompt", "cfgScale"],
 		// Kling official API docs: prompt max length 2,500 characters.
 		// https://kling.ai/document-api/api/video/3-0-omni/text-to-video
 		maxPromptChars: 2500,
-		pricingNotes: "~$0.084/s silent · ~$0.126/s with audio.",
-		fallbackEstimateUsdPerSecond: 0.084,
-		fallbackEstimateUsdPerSecondWithAudio: 0.126,
+		pricingNotes: "$0.168/s silent · $0.252/s with audio.",
+		fallbackEstimateUsdPerSecond: 0.168,
+		fallbackEstimateUsdPerSecondWithAudio: 0.252,
 	},
 	"kwaivgi/kling-v3.0-pro": {
 		id: "kwaivgi/kling-v3.0-pro",
@@ -427,47 +434,43 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		supportsAudio: true,
 		supportsSeed: false,
 		supportsNegativePrompt: true,
-		passthroughParams: ["negative_prompt", "cfg_scale"],
+		passthroughParams: ["negativePrompt", "cfgScale"],
 		// Kling official API docs: prompt max length 2,500 characters.
 		// https://kling.ai/document-api/api/video/3-0-omni/text-to-video
 		maxPromptChars: 2500,
-		pricingNotes: "$0.112/s video · $0.168/s with audio.",
-		fallbackEstimateUsdPerSecond: 0.112,
-		fallbackEstimateUsdPerSecondWithAudio: 0.168,
+		pricingNotes: "$0.224/s silent · $0.336/s with audio.",
+		fallbackEstimateUsdPerSecond: 0.224,
+		fallbackEstimateUsdPerSecondWithAudio: 0.336,
 	},
 	"alibaba/wan-2.6": {
 		id: "alibaba/wan-2.6",
 		displayName: "Wan 2.6",
 		description:
-			"Alibaba Wan 2.6 — text/image-to-video (OpenRouter; Wan 2.5 is not listed).",
+			"Alibaba Wan 2.6 — text-to-video, first-frame image-to-video, or character references (routed to the matching Wan 2.6 model).",
 		family: "alibaba",
 		requiresFirstFrame: false,
 		supportsTextToVideo: true,
 		supportsFirstFrame: true,
+		// Gateway docs: Wan 2.6 does not support first-last-frame interpolation.
 		supportsLastFrame: false,
-		supportsInputReferences: false,
-		maxInputReferences: 0,
+		// Reference-to-video (wan-v2.6-r2v): up to 5 reference images.
+		supportsInputReferences: true,
+		maxInputReferences: 5,
 		aspectRatios: ["16:9", "9:16"],
 		resolutions: ["720p", "1080p"],
 		supportedDurations: [5, 10],
 		supportsAudio: true,
 		supportsSeed: true,
 		supportsNegativePrompt: true,
-		passthroughParams: [
-			"negative_prompt",
-			"enable_prompt_expansion",
-			"shot_type",
-			"audio",
-			"size",
-		],
+		passthroughParams: ["negativePrompt", "promptExtend", "audio"],
 		// Alibaba Cloud Model Studio: wan2.6 series prompts up to 1,500 chars
-		// (longer text is auto-truncated).
+		// (longer text is auto-truncated); the Gateway lists the same cap.
 		// https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference
 		maxPromptChars: 1500,
-		pricingNotes:
-			"~$0.04/s 480p text · ~$0.08/s 720p text · higher for image-to-video / 1080p.",
-		fallbackEstimateUsdPerSecond: 0.05,
-		fallbackEstimateUsdPerSecondWithAudio: 0.05,
+		pricingNotes: "$0.10/s 720p · $0.15/s 1080p (flat, audio included).",
+		fallbackEstimateUsdPerSecond: 0.1,
+		fallbackEstimateUsdPerSecondWithAudio: 0.1,
+		usdPerSecondByResolution: { "720p": 0.1, "1080p": 0.15 },
 	},
 	"alibaba/happywan": {
 		id: "alibaba/happywan",
@@ -480,8 +483,7 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		supportsFirstFrame: true,
 		supportsLastFrame: true,
 		supportsInputReferences: true,
-		// Alibaba advertises up to 50 image refs; OpenRouter lists no count,
-		// so stay conservative until verified.
+		// The Gateway accepts up to 50 images; stay conservative.
 		maxInputReferences: 9,
 		aspectRatios: ["16:9", "9:16", "1:1", "4:3", "3:4", "21:9"],
 		resolutions: ["480p", "720p", "1080p"],
@@ -490,8 +492,8 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		supportsSeed: true,
 		supportsNegativePrompt: false,
 		passthroughParams: [],
-		// No documented cap found (checked 2026-12); 5,000 chars matches the
-		// Wan 2.7 Model Studio limit.
+		// The Gateway caps HappyWan prompts at 25,000 chars; 5,000 is our own
+		// ceiling, matching the Wan 2.7 Model Studio limit.
 		maxPromptChars: 5000,
 		pricingNotes: "$0.05/s 480p · $0.10/s 720p · $0.20/s 1080p (flat, audio included).",
 		fallbackEstimateUsdPerSecond: 0.1,
@@ -502,41 +504,47 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		id: "alibaba/wan-2.7",
 		displayName: "Wan 2.7",
 		description:
-			"Alibaba Wan 2.7 — text/image-to-video with first/last frames and style refs.",
+			"Alibaba Wan 2.7 — text-to-video or reference-guided video with native audio.",
 		family: "alibaba",
 		requiresFirstFrame: false,
 		supportsTextToVideo: true,
-		supportsFirstFrame: true,
-		supportsLastFrame: true,
+		// The Gateway only serves Wan 2.7 as text-to-video and
+		// reference-to-video (no image-to-video / frame variant).
+		supportsFirstFrame: false,
+		supportsLastFrame: false,
 		supportsInputReferences: true,
 		maxInputReferences: 4,
 		aspectRatios: ["16:9", "9:16", "1:1", "4:3", "3:4"],
 		resolutions: ["720p", "1080p"],
 		supportedDurations: range(2, 10),
 		supportsAudio: true,
+		// Wan 2.7 always generates audio; the audio flag is ignored upstream.
+		audioAlwaysOn: true,
 		supportsSeed: true,
 		supportsNegativePrompt: true,
-		passthroughParams: ["negative_prompt", "prompt_extend"],
+		passthroughParams: ["negativePrompt", "promptExtend"],
 		// Alibaba Cloud Model Studio: wan2.7 prompts up to 5,000 chars
-		// (longer text is auto-truncated).
+		// (longer text is auto-truncated); the Gateway lists the same cap.
 		// https://www.alibabacloud.com/help/en/model-studio/text-to-video-api-reference
 		maxPromptChars: 5000,
-		pricingNotes: "$0.10/s on OpenRouter (flat).",
+		pricingNotes: "$0.10/s 720p · $0.15/s 1080p (flat, audio included).",
 		fallbackEstimateUsdPerSecond: 0.1,
 		fallbackEstimateUsdPerSecondWithAudio: 0.1,
+		usdPerSecondByResolution: { "720p": 0.1, "1080p": 0.15 },
 	},
 	"minimax/hailuo-3-max": {
 		id: "minimax/hailuo-3-max",
 		displayName: "Hailuo 3 Max",
 		description:
-			"MiniMax H3 Max — fast text/image-to-video at 480p/768p; jointly optimised with fal.ai for high-speed generation.",
+			"MiniMax H3 Max — fast text/image-to-video at 480p or 768p (the 720p option renders at 768p).",
 		family: "minimax",
 		requiresFirstFrame: false,
 		supportsTextToVideo: true,
 		supportsFirstFrame: true,
 		supportsLastFrame: true,
-		supportsInputReferences: true,
-		maxInputReferences: 9,
+		// Gateway docs: H3 Max does not support references (ignored with a warning).
+		supportsInputReferences: false,
+		maxInputReferences: 0,
 		aspectRatios: ["21:9", "16:9", "4:3", "1:1", "3:4", "9:16"],
 		resolutions: ["480p", "720p"],
 		supportedDurations: range(5, 15),
@@ -547,34 +555,9 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 		// MiniMax API reference: prompt ≤ 7,000 characters.
 		// https://platform.minimax.io/docs/guides/video-generation.md
 		maxPromptChars: 7000,
-		pricingNotes: "Check OpenRouter for live $/s pricing.",
-		fallbackEstimateUsdPerSecond: 0.05,
-	},
-	"runway/gen-4.5": {
-		id: "runway/gen-4.5",
-		displayName: "Gen-4.5",
-		description:
-			"Runway Gen-4.5 — cinematic text/image-to-video with strong motion and prompt adherence.",
-		family: "runway",
-		requiresFirstFrame: false,
-		supportsTextToVideo: true,
-		supportsFirstFrame: true,
-		supportsLastFrame: false,
-		supportsInputReferences: false,
-		maxInputReferences: 0,
-		aspectRatios: ["16:9", "9:16"],
-		resolutions: ["720p"],
-		supportedDurations: range(2, 10),
-		supportsAudio: false,
-		supportsSeed: true,
-		supportsNegativePrompt: false,
-		passthroughParams: ["contentModeration"],
-		// Runway API spec: promptText maxLength 1,000 characters (Gen-4.5).
-		// https://docs.dev.runwayml.com/ (text-to-video / image-to-video API
-		// reference) · https://help.runwayml.com/hc/en-us/articles/37327109429011
-		maxPromptChars: 1000,
-		pricingNotes: "$0.12/s on OpenRouter (720p).",
-		fallbackEstimateUsdPerSecond: 0.12,
+		pricingNotes: "$0.05/s 480p · $0.08/s 768p.",
+		fallbackEstimateUsdPerSecond: 0.08,
+		usdPerSecondByResolution: { "480p": 0.05, "720p": 0.08 },
 	},
 };
 
@@ -585,11 +568,6 @@ export const GPT_IMAGE_ESTIMATES_USD: Record<
 	"1024x1536": { low: 0.005, medium: 0.041, high: 0.165 },
 	"1024x1024": { low: 0.006, medium: 0.053, high: 0.211 },
 	"1536x1024": { low: 0.006, medium: 0.053, high: 0.211 },
-};
-
-export const OPENROUTER_TERRA_ESTIMATE = {
-	inputPerMillionUsd: 1,
-	outputPerMillionUsd: 6,
 };
 
 export function isVideoModelId(value: string): value is VideoModelId {
@@ -614,80 +592,162 @@ export function familyForVideoModel(modelId: VideoModelId): VideoModelFamily {
 	return MODEL_CAPABILITY_PROFILES[modelId].family;
 }
 
+// ── Live Gateway pricing ────────────────────────────────────────────────
+
+/** A numeric value the Gateway may send as a string ("0.05") or a number. */
+export function toFiniteNumber(value: unknown): number | undefined {
+	const parsed =
+		typeof value === "number"
+			? value
+			: typeof value === "string" && value.trim() !== ""
+				? Number(value)
+				: Number.NaN;
+	return Number.isFinite(parsed) ? parsed : undefined;
+}
+
 /**
- * Derive a comparable USD/second figure from OpenRouter `pricing_skus`.
- * Prefers silent/base duration rates; converts cents keys; token-billed SKUs
- * (`video_tokens`) are converted to the 720p $/s. Returns null otherwise.
+ * `pricing` block of a video model in GET https://ai-gateway.vercel.sh/v1/models.
+ * Prices arrive as numeric strings.
  */
-export function estimateUsdPerSecondFromPricingSkus(
-	skus: Record<string, string> | null | undefined,
+export type GatewayVideoPricing = {
+	video_duration_pricing?: Array<{
+		resolution?: string;
+		audio?: boolean;
+		mode?: string;
+		voice_control?: boolean;
+		cost_per_second?: string | number;
+	}>;
+	video_token_pricing?: {
+		tiers?: Array<{
+			resolution?: string;
+			no_video_input?: { cost_per_million_tokens?: string | number };
+			with_video_input?: { cost_per_million_tokens?: string | number };
+		}>;
+	};
+};
+
+/** `catalogCache.key` for live Gateway video pricing (older caches are ignored). */
+export const VIDEO_CATALOG_CACHE_KEY = "gateway_video_pricing";
+
+/** Live pricing for one app-level model, as cached by `refreshModelCatalog`. */
+export type CachedVideoModelPricing = {
+	id: VideoModelId;
+	/** Gateway model the pricing was read from. */
+	gatewayModelId: string;
+	/** Kling Std / Pro share one Gateway model; rows are filtered by mode. */
+	mode?: string;
+	pricing: GatewayVideoPricing;
+};
+
+const REFERENCE_PRICE_RESOLUTIONS = ["720p", "768p"];
+
+function durationRows(pricing: GatewayVideoPricing, mode?: string) {
+	return (pricing.video_duration_pricing ?? []).flatMap((row) => {
+		if (row.voice_control) return [];
+		if (mode && row.mode && row.mode !== mode) return [];
+		const cost = toFiniteNumber(row.cost_per_second);
+		return cost != null && cost > 0 ? [{ ...row, cost }] : [];
+	});
+}
+
+/**
+ * Comparable USD/second from live Gateway pricing: the 720p (or 768p) silent
+ * duration rate, else a resolution-less rate, else the cheapest row. Token-
+ * billed models (Seedance) convert the 720p token rate into $/s.
+ */
+export function estimateUsdPerSecondFromGatewayPricing(
+	pricing: GatewayVideoPricing | null | undefined,
+	options: { mode?: string } = {},
 ): number | null {
-	if (!skus) {
+	if (!pricing) {
 		return null;
 	}
-
-	const preferredUsdKeys = [
-		"duration_seconds_without_audio_720p",
-		"duration_seconds_without_audio",
-		"duration_seconds",
-		"duration_seconds_720p",
-		"text_to_video_duration_seconds_720p",
-		"text_to_video_duration_seconds_480p",
-		"image_to_video_duration_seconds_720p",
-		// Audio-always-on models (Gemini Omni) only publish with-audio SKUs.
-		"duration_seconds_with_audio_720p",
-	];
-	for (const key of preferredUsdKeys) {
-		const raw = skus[key];
-		if (raw == null) continue;
-		const value = Number(raw);
-		if (Number.isFinite(value) && value > 0) {
-			return value;
+	const rows = durationRows(pricing, options.mode);
+	if (rows.length > 0) {
+		const at = (resolution: string | undefined) =>
+			rows.filter((row) => row.resolution === resolution);
+		const silentFirst = (candidates: typeof rows) =>
+			candidates.find((row) => row.audio === false) ??
+			candidates.find((row) => row.audio == null) ??
+			candidates[0];
+		for (const resolution of REFERENCE_PRICE_RESOLUTIONS) {
+			const match = silentFirst(at(resolution));
+			if (match) return match.cost;
 		}
+		const unscoped = silentFirst(at(undefined));
+		if (unscoped) return unscoped.cost;
+		return Math.min(...rows.map((row) => row.cost));
 	}
 
-	// Token-billed (Seedance): base `video_tokens` is the 480p/720p rate.
-	const tokenRate = Number(skus.video_tokens);
-	if (Number.isFinite(tokenRate) && tokenRate > 0) {
+	const tiers = pricing.video_token_pricing?.tiers ?? [];
+	const tier =
+		tiers.find((candidate) => candidate.resolution === "720p") ?? tiers[0];
+	const perMillion = toFiniteNumber(
+		tier?.no_video_input?.cost_per_million_tokens,
+	);
+	if (perMillion != null && perMillion > 0) {
 		return (
-			tokenRate * videoTokensPerSecond(VIDEO_TOKEN_REFERENCE_RESOLUTION)
+			(perMillion / 1_000_000) *
+			videoTokensPerSecond(VIDEO_TOKEN_REFERENCE_RESOLUTION)
 		);
 	}
-
-	let cheapestCents: number | null = null;
-	for (const [key, raw] of Object.entries(skus)) {
-		if (!key.includes("cents_per") || !key.includes("second")) continue;
-		if (key.includes("image")) continue;
-		const value = Number(raw);
-		if (!Number.isFinite(value) || value <= 0) continue;
-		if (cheapestCents == null || value < cheapestCents) {
-			cheapestCents = value;
-		}
-	}
-	if (cheapestCents != null) {
-		return cheapestCents / 100;
-	}
-
 	return null;
 }
 
+function formatUsd(value: number) {
+	return `$${value.toFixed(3).replace(/0+$/, "").replace(/\.$/, "")}`;
+}
+
+/** Short human-readable summary of live Gateway pricing for the picker. */
+export function formatGatewayVideoPricing(
+	pricing: GatewayVideoPricing | null | undefined,
+	options: { mode?: string } = {},
+): string | null {
+	if (!pricing) {
+		return null;
+	}
+	const rows = durationRows(pricing, options.mode);
+	if (rows.length > 0) {
+		const parts = rows
+			.filter((row) => row.resolution || rows.every((r) => !r.resolution))
+			.map(
+				(row) =>
+					`${formatUsd(row.cost)}/s${row.resolution ? ` ${row.resolution}` : ""}${row.audio === true ? " with audio" : row.audio === false && rows.some((r) => r.audio === true) ? " silent" : ""}`,
+			);
+		return parts.length > 0 ? parts.join(" · ") : null;
+	}
+	const tiers = (pricing.video_token_pricing?.tiers ?? []).flatMap((tier) => {
+		const perMillion = toFiniteNumber(
+			tier.no_video_input?.cost_per_million_tokens,
+		);
+		return perMillion != null
+			? [`$${perMillion} / 1M tokens${tier.resolution ? ` ${tier.resolution}` : ""}`]
+			: [];
+	});
+	return tiers.length > 0 ? `Token-based: ${tiers.join(" · ")}` : null;
+}
+
+export type LivePricingByModelId = Partial<
+	Record<string, CachedVideoModelPricing | null | undefined>
+>;
+
 export function resolveVideoModelSortPrice(
 	modelId: VideoModelId,
-	pricingSkus?: Record<string, string> | null,
+	live?: CachedVideoModelPricing | null,
 ): number {
 	return (
-		estimateUsdPerSecondFromPricingSkus(pricingSkus) ??
+		estimateUsdPerSecondFromGatewayPricing(live?.pricing, {
+			mode: live?.mode,
+		}) ??
 		MODEL_CAPABILITY_PROFILES[modelId].fallbackEstimateUsdPerSecond ??
 		Number.POSITIVE_INFINITY
 	);
 }
 
-/** Sort cheapest $/s first using live SKUs when provided; else profile fallbacks. */
+/** Sort cheapest $/s first using live Gateway pricing when provided; else profile fallbacks. */
 export function sortVideoModelsByPrice(
 	modelIds: readonly VideoModelId[] = VIDEO_MODEL_IDS,
-	pricingByModelId?: Partial<
-		Record<string, Record<string, string> | null | undefined>
-	>,
+	pricingByModelId?: LivePricingByModelId,
 ): VideoModelId[] {
 	return [...modelIds].sort((a, b) => {
 		const priceA = resolveVideoModelSortPrice(a, pricingByModelId?.[a]);
@@ -704,9 +764,7 @@ export function sortVideoModelsByPrice(
 /** Group models by family; within each family sort cheapest-first. Families ordered by cheapest member. */
 export function groupVideoModelsByFamily(
 	modelIds: readonly VideoModelId[] = VIDEO_MODEL_IDS,
-	pricingByModelId?: Partial<
-		Record<string, Record<string, string> | null | undefined>
-	>,
+	pricingByModelId?: LivePricingByModelId,
 ): Array<{ family: VideoModelFamily; label: string; modelIds: VideoModelId[] }> {
 	const byFamily = new Map<VideoModelFamily, VideoModelId[]>();
 	for (const id of modelIds) {

@@ -6,6 +6,7 @@ import { modules } from "../test.setup";
 import { defaultVideoParams, validateVideoParams } from "../lib/schemas";
 import { DEFAULT_PLANNER_SYSTEM_PROMPT } from "../lib/plannerPrompt";
 import { MAX_REVISIONS } from "../lib/revisions";
+import { signGatewayWebhook } from "../lib/gatewayWebhook";
 
 const generateTextMock = vi.hoisted(() => vi.fn());
 vi.mock("ai", async (importOriginal) => ({
@@ -13,10 +14,28 @@ vi.mock("ai", async (importOriginal) => ({
 	generateText: generateTextMock,
 }));
 vi.mock("../lib/providers", () => ({
-	openRouterChatModel: () => ({}),
+	gatewayLanguageModel: () => ({}),
+	requireEnv: (_name: string, value: string | undefined) => value ?? "test-key",
+	getGatewayProvider: () => {
+		throw new Error("getGatewayProvider should not be called in unit tests");
+	},
 	getOpenRouterApiKey: () => "test-key",
 	getOpenAIProvider: () => {
 		throw new Error("getOpenAIProvider should not be called in unit tests");
+	},
+}));
+
+const checkVideoJobMock = vi.hoisted(() => vi.fn());
+vi.mock("../lib/videoProviders", () => ({
+	checkVideoJob: checkVideoJobMock,
+	downloadVideoOutput: async (output: { kind: string; bytes?: Uint8Array }) => ({
+		bytes: output.bytes ?? new Uint8Array([1, 2, 3]),
+		mimeType: "video/mp4",
+	}),
+	fetchGatewayGenerationCostUsd: async () => 0.1,
+	fetchGatewayVideoModels: async () => [],
+	startVideoJob: async () => {
+		throw new Error("startVideoJob should not be called in unit tests");
 	},
 }));
 
@@ -840,10 +859,10 @@ describe("video param validation", () => {
 		expect(params.durationSeconds).toBe(5);
 	});
 
-	it("rejects audio on Runway (video-only model)", () => {
+	it("rejects audio on Hailuo 3 Max (video-only model)", () => {
 		expect(() =>
 			validateVideoParams({
-				modelId: "runway/gen-4.5",
+				modelId: "minimax/hailuo-3-max",
 				aspectRatio: "9:16",
 				resolution: "720p",
 				durationSeconds: 5,
@@ -1009,5 +1028,216 @@ describe("studio authorization", () => {
 		} finally {
 			globalThis.fetch = originalFetch;
 		}
+	});
+});
+
+describe("async video jobs (webhook + polling fallback)", () => {
+	const SECRET = "job-signing-secret";
+
+	async function setupJob(overrides: { jobId?: string; secret?: string } = {}) {
+		const t = adminConvex();
+		const runId = await t.mutation(api.studio.mutations.createModelStudioDraft, {
+			modelId: "alibaba/happywan",
+			prompt: "A lamp flickering",
+		});
+		const jobId = overrides.jobId ?? "job_test";
+		const jobRecordId = await t.mutation(
+			internal.studio.internal.createVideoJobRecord,
+			{
+				jobId,
+				status: "pending",
+				provider: "vercel-ai-gateway",
+				providerModelId: "alibaba/happywan",
+				operationJson: JSON.stringify({ gatewayJobId: jobId }),
+				webhookSigningSecret: overrides.secret ?? SECRET,
+				modelStudioRunId: runId,
+				videoParams: defaultVideoParams("alibaba/happywan"),
+				videoPrompt: "A lamp flickering",
+			},
+		);
+		return { t, runId, jobId, jobRecordId };
+	}
+
+	async function deliver(
+		t: ReturnType<typeof adminConvex>,
+		jobId: string,
+		secret = SECRET,
+	) {
+		const body = JSON.stringify({
+			type: "video.generation.completed",
+			data: { jobId, modelId: "alibaba/happywan", status: "completed" },
+		});
+		const signature = await signGatewayWebhook({
+			rawBody: new TextEncoder().encode(body),
+			secret,
+			timestampSeconds: Date.now() / 1000,
+		});
+		return await t.fetch("/webhooks/video", {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				"x-ai-gateway-signature": signature,
+			},
+			body,
+		});
+	}
+
+	const galleryVideos = (t: ReturnType<typeof adminConvex>) =>
+		t.run(async (ctx) => await ctx.db.query("galleryVideos").collect());
+
+	it("rejects unknown jobs, unsigned and mis-signed deliveries", async () => {
+		const { t, jobId } = await setupJob();
+		expect((await deliver(t, "job_unknown")).status).toBe(404);
+		expect((await deliver(t, jobId, "wrong-secret")).status).toBe(401);
+		const unsigned = await t.fetch("/webhooks/video", {
+			method: "POST",
+			body: JSON.stringify({ data: { jobId } }),
+		});
+		expect(unsigned.status).toBe(401);
+		expect(
+			(await t.fetch("/webhooks/video", { method: "POST", body: "{}" })).status,
+		).toBe(400);
+		expect(checkVideoJobMock).not.toHaveBeenCalled();
+	});
+
+	it("stores a webhook-completed video exactly once", async () => {
+		vi.useFakeTimers();
+		try {
+			checkVideoJobMock.mockReset();
+			checkVideoJobMock.mockResolvedValue({
+				status: "completed",
+				output: { kind: "bytes", bytes: new Uint8Array([9, 9]), mediaType: "video/mp4" },
+				generationId: "gen_1",
+				warnings: [],
+			});
+			const { t, runId, jobId, jobRecordId } = await setupJob();
+
+			expect((await deliver(t, jobId)).status).toBe(204);
+			await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+			const videos = await galleryVideos(t);
+			expect(videos).toHaveLength(1);
+			expect(videos[0]).toMatchObject({
+				openRouterJobId: jobId,
+				openRouterGenerationId: "gen_1",
+				provider: "vercel-ai-gateway",
+				providerModelId: "alibaba/happywan",
+				actualCostUsd: 0.1,
+				meta: { mimeType: "video/mp4", bytes: 2 },
+			});
+			const job = await t.query(internal.studio.queries.getVideoJobDoc, {
+				jobRecordId,
+			});
+			expect(job?.status).toBe("completed");
+			expect(job?.finalizingAt).toBeUndefined();
+			const run = await t.query(api.studio.queries.getModelStudioRun, { runId });
+			expect(run?.status).toBe("completed");
+			expect(run?.videos).toHaveLength(1);
+
+			// A retried delivery and the fallback poller are both no-ops now.
+			expect((await deliver(t, jobId)).status).toBe(204);
+			await t.finishAllScheduledFunctions(vi.runAllTimers);
+			await t.action(internal.studio.actions.continueVideoPoll, { jobRecordId });
+			expect(await galleryVideos(t)).toHaveLength(1);
+			expect(checkVideoJobMock).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("lets the polling fallback finish a job whose webhook never arrived", async () => {
+		checkVideoJobMock.mockReset();
+		checkVideoJobMock.mockResolvedValueOnce({ status: "pending" });
+		checkVideoJobMock.mockResolvedValueOnce({
+			status: "completed",
+			output: { kind: "bytes", bytes: new Uint8Array([1]), mediaType: "video/mp4" },
+			warnings: [],
+		});
+		const { t, jobRecordId } = await setupJob({ jobId: "job_poll" });
+		// Webhook jobs: one status check per scheduled run.
+		await t.action(internal.studio.actions.continueVideoPoll, { jobRecordId });
+		expect(await galleryVideos(t)).toHaveLength(0);
+		await t.action(internal.studio.actions.continueVideoPoll, { jobRecordId });
+		expect(await galleryVideos(t)).toHaveLength(1);
+	});
+
+	it("records provider failures on the job and the run", async () => {
+		checkVideoJobMock.mockReset();
+		checkVideoJobMock.mockResolvedValue({ status: "failed", error: "Content blocked" });
+		const { t, runId, jobRecordId } = await setupJob({ jobId: "job_fail" });
+		await t.action(internal.studio.actions.handleVideoJobWebhook, { jobRecordId });
+		const job = await t.query(internal.studio.queries.getVideoJobDoc, { jobRecordId });
+		expect(job).toMatchObject({ status: "failed", errorMessage: "Content blocked" });
+		const run = await t.query(api.studio.queries.getModelStudioRun, { runId });
+		expect(run?.status).toBe("failed");
+	});
+
+	it("leases finalization and never downgrades a finished job", async () => {
+		const { t, jobRecordId } = await setupJob({ jobId: "job_lease" });
+		const claim = () =>
+			t.mutation(internal.studio.internal.claimVideoJobCompletion, { jobRecordId });
+		expect(await claim()).toBe("claimed");
+		expect(await claim()).toBe("busy");
+		expect(
+			await t.mutation(internal.studio.internal.setVideoJobStatus, {
+				jobRecordId,
+				status: "completed",
+			}),
+		).toBe(true);
+		expect(await claim()).toBe("done");
+		expect(
+			await t.mutation(internal.studio.internal.setVideoJobStatus, {
+				jobRecordId,
+				status: "failed",
+				errorMessage: "late failure",
+			}),
+		).toBe(false);
+		const job = await t.query(internal.studio.queries.getVideoJobDoc, { jobRecordId });
+		expect(job?.status).toBe("completed");
+	});
+
+	it("resumes jobs submitted before the migration on OpenRouter", async () => {
+		checkVideoJobMock.mockReset();
+		checkVideoJobMock.mockResolvedValue({
+			status: "completed",
+			output: { kind: "bytes", bytes: new Uint8Array([7]), mediaType: "video/mp4" },
+			generationId: "gen_legacy",
+			costUsd: 0.25,
+			warnings: [],
+		});
+		const t = adminConvex();
+		const runId = await t.mutation(api.studio.mutations.createModelStudioDraft, {
+			modelId: "alibaba/happywan",
+		});
+		const jobRecordId = await t.run(
+			async (ctx) =>
+				await ctx.db.insert("openRouterVideoJobs", {
+					jobId: "legacy-job",
+					pollingUrl: "https://legacy.example/videos/legacy-job",
+					status: "in_progress",
+					modelStudioRunId: runId,
+					videoParams: defaultVideoParams("alibaba/happywan"),
+					createdAt: Date.now(),
+					updatedAt: Date.now(),
+				}),
+		);
+		await t.action(internal.studio.actions.continueVideoPoll, { jobRecordId });
+		expect(checkVideoJobMock).toHaveBeenCalledWith({
+			provider: "openrouter",
+			providerModelId: "alibaba/happywan",
+			operationJson: JSON.stringify({
+				jobId: "legacy-job",
+				pollingUrl: "https://legacy.example/videos/legacy-job",
+			}),
+		});
+		const job = await t.query(internal.studio.queries.getVideoJobDoc, { jobRecordId });
+		expect(job?.status).toBe("completed");
+		const videos = await galleryVideos(t);
+		expect(videos).toHaveLength(1);
+		expect(videos[0]).toMatchObject({
+			openRouterJobId: "legacy-job",
+			provider: "openrouter",
+			actualCostUsd: 0.25,
+		});
 	});
 });

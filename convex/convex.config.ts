@@ -3,6 +3,7 @@ import { v } from "convex/values";
 
 const app = defineApp({
 	env: {
+		AI_GATEWAY_API_KEY: v.optional(v.string()),
 		OPENROUTER_API_KEY: v.optional(v.string()),
 		OPENAI_API_KEY: v.optional(v.string()),
 		CLOUDFLARE_ACCOUNT_ID: v.optional(v.string()),

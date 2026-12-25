@@ -6,9 +6,9 @@ import {
 	lastModelParamsUsedValidator,
 	mediaMetaValidator,
 	modelStudioStatusValidator,
-	openRouterVideoJobStatusValidator,
 	runStatusValidator,
 	shlokaPlanStatusValidator,
+	videoJobStatusValidator,
 	videoParamsValidator,
 	videoSceneValidator,
 } from "../schema";
@@ -17,6 +17,7 @@ import {
 	replaceRevision,
 	requireRevision,
 } from "../lib/revisions";
+import { VIDEO_CATALOG_CACHE_KEY } from "../lib/modelCatalog";
 import { uniqueIds } from "./media";
 
 async function scheduleObjectDeletes(
@@ -37,8 +38,12 @@ async function scheduleObjectDeletes(
 const galleryVideoInsertValidator = v.object({
 	objectKey: v.string(),
 	meta: mediaMetaValidator,
+	/** Provider job ID (legacy field name). */
 	openRouterJobId: v.string(),
+	/** Provider generation ID (legacy field name). */
 	openRouterGenerationId: v.optional(v.string()),
+	provider: v.optional(v.string()),
+	providerModelId: v.optional(v.string()),
 	actualCostUsd: v.optional(v.number()),
 	timeTakenMs: v.optional(v.number()),
 	videoParams: videoParamsValidator,
@@ -47,13 +52,29 @@ const galleryVideoInsertValidator = v.object({
 	createdAt: v.number(),
 });
 
-// ── OpenRouter video job records (poll continuation) ────────────────────
+const TERMINAL_VIDEO_JOB_STATUSES = new Set([
+	"completed",
+	"failed",
+	"cancelled",
+	"expired",
+]);
+
+/**
+ * How long one worker (webhook handler or poller) may hold a finished job
+ * while it downloads + stores the video before another worker may retry.
+ */
+export const VIDEO_JOB_FINALIZE_LEASE_MS = 5 * 60 * 1000;
+
+// ── Async video job records (webhook + poll continuation) ───────────────
 
 export const createVideoJobRecord = internalMutation({
 	args: {
 		jobId: v.string(),
-		pollingUrl: v.string(),
-		status: openRouterVideoJobStatusValidator,
+		status: videoJobStatusValidator,
+		provider: v.string(),
+		providerModelId: v.string(),
+		operationJson: v.string(),
+		webhookSigningSecret: v.optional(v.string()),
 		generationId: v.optional(v.string()),
 		errorMessage: v.optional(v.string()),
 		runId: v.optional(v.id("generationRuns")),
@@ -69,8 +90,11 @@ export const createVideoJobRecord = internalMutation({
 		const now = Date.now();
 		return await ctx.db.insert("openRouterVideoJobs", {
 			jobId: args.jobId,
-			pollingUrl: args.pollingUrl,
 			status: args.status,
+			provider: args.provider,
+			providerModelId: args.providerModelId,
+			operationJson: args.operationJson,
+			webhookSigningSecret: args.webhookSigningSecret,
 			generationId: args.generationId,
 			errorMessage: args.errorMessage,
 			runId: args.runId,
@@ -86,22 +110,64 @@ export const createVideoJobRecord = internalMutation({
 	},
 });
 
+/**
+ * Move a job to a new status. Terminal states are final: once a job is
+ * completed or failed (by the webhook handler or a poller), later calls are
+ * ignored, so the two paths can race without double-reporting. Returns
+ * whether the status changed.
+ */
 export const setVideoJobStatus = internalMutation({
 	args: {
 		jobRecordId: v.id("openRouterVideoJobs"),
-		status: openRouterVideoJobStatusValidator,
+		status: videoJobStatusValidator,
 		generationId: v.optional(v.string()),
 		errorMessage: v.optional(v.string()),
 	},
-	returns: v.null(),
+	returns: v.boolean(),
 	handler: async (ctx, args) => {
+		const job = await ctx.db.get(args.jobRecordId);
+		if (!job || TERMINAL_VIDEO_JOB_STATUSES.has(job.status)) {
+			return false;
+		}
 		await ctx.db.patch(args.jobRecordId, {
 			status: args.status,
 			generationId: args.generationId,
 			errorMessage: args.errorMessage,
+			...(TERMINAL_VIDEO_JOB_STATUSES.has(args.status)
+				? { finalizingAt: undefined }
+				: {}),
 			updatedAt: Date.now(),
 		});
-		return null;
+		return true;
+	},
+});
+
+/**
+ * Take the finalize lease for a finished job before downloading it, so the
+ * webhook handler and the polling fallback never store the same video twice.
+ * "done": already terminal — nothing to do. "busy": another worker holds a
+ * fresh lease. "claimed": the caller owns the job until it marks it terminal
+ * (or the lease expires, e.g. if that action crashed).
+ */
+export const claimVideoJobCompletion = internalMutation({
+	args: {
+		jobRecordId: v.id("openRouterVideoJobs"),
+	},
+	returns: v.union(v.literal("claimed"), v.literal("busy"), v.literal("done")),
+	handler: async (ctx, args) => {
+		const job = await ctx.db.get(args.jobRecordId);
+		if (!job || TERMINAL_VIDEO_JOB_STATUSES.has(job.status)) {
+			return "done" as const;
+		}
+		const now = Date.now();
+		if (
+			job.finalizingAt !== undefined &&
+			now - job.finalizingAt < VIDEO_JOB_FINALIZE_LEASE_MS
+		) {
+			return "busy" as const;
+		}
+		await ctx.db.patch(args.jobRecordId, { finalizingAt: now, updatedAt: now });
+		return "claimed" as const;
 	},
 });
 
@@ -533,7 +599,7 @@ export const insertGalleryVideo = internalMutation({
 	},
 	returns: v.id("galleryVideos"),
 	handler: async (ctx, args) => {
-		// Idempotency: retried action (OpenRouter poll) must not create duplicate gallery row.
+		// Idempotency: a retried finalize (webhook or poll) must not create a duplicate gallery row.
 		if (args.video.openRouterJobId) {
 			const existing = await ctx.db
 				.query("galleryVideos")
@@ -592,6 +658,8 @@ export const insertGalleryVideo = internalMutation({
 			meta: args.video.meta,
 			openRouterJobId: args.video.openRouterJobId,
 			openRouterGenerationId: args.video.openRouterGenerationId,
+			provider: args.video.provider,
+			providerModelId: args.video.providerModelId,
 			actualCostUsd: args.video.actualCostUsd,
 			timeTakenMs: args.video.timeTakenMs,
 			videoParams: args.video.videoParams,
@@ -657,13 +725,13 @@ export const setCatalogCache = internalMutation({
 		const existing = await ctx.db.query("catalogCache").first();
 		if (existing) {
 			await ctx.db.patch(existing._id, {
-				key: "openrouter_video_models",
+				key: VIDEO_CATALOG_CACHE_KEY,
 				payload: args.payload,
 				fetchedAt: args.fetchedAt,
 			});
 		} else {
 			await ctx.db.insert("catalogCache", {
-				key: "openrouter_video_models",
+				key: VIDEO_CATALOG_CACHE_KEY,
 				payload: args.payload,
 				fetchedAt: args.fetchedAt,
 			});

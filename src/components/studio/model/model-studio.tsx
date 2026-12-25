@@ -47,6 +47,7 @@ import {
 	withSignedUrl,
 } from "#/hooks/use-signed-media-urls";
 import {
+	buildLivePricingMaps,
 	DEFAULT_VIDEO_MODEL_ID,
 	defaultVideoParams,
 	isVideoModelId,
@@ -70,7 +71,7 @@ type ModelStudioProps = {
  */
 export function ModelStudio({ runId }: ModelStudioProps) {
 	const run = useQuery(api.studio.queries.getModelStudioRun, { runId });
-	const catalog = useQuery(api.studio.queries.getCachedOpenRouterCatalog);
+	const catalog = useQuery(api.studio.queries.getCachedVideoCatalog);
 	const refreshCatalog = useAction(api.studio.actions.refreshModelCatalog);
 
 	const updateDraft = useMutation(api.studio.mutations.updateModelStudioDraft);
@@ -211,24 +212,10 @@ export function ModelStudio({ runId }: ModelStudioProps) {
 		} as VideoConfigState);
 	}, [run?._id]);
 
-	const { gatewayById, pricingSkusById } = useMemo(() => {
-		const gateway = new Map<string, { input?: string; output?: string }>();
-		const skus = new Map<string, Record<string, string>>();
-		if (catalog?.models) {
-			for (const model of catalog.models as Array<{
-				id: string;
-				pricing_skus?: Record<string, string>;
-			}>) {
-				if (model.pricing_skus) {
-					skus.set(model.id, model.pricing_skus);
-					gateway.set(model.id, {
-						output: Object.values(model.pricing_skus)[0],
-					});
-				}
-			}
-		}
-		return { gatewayById: gateway, pricingSkusById: skus };
-	}, [catalog]);
+	const { gatewayById, livePricingById } = useMemo(
+		() => buildLivePricingMaps(catalog?.models),
+		[catalog],
+	);
 
 	const rawImages = (run?.images ?? []) as Array<{
 		id: string;
@@ -324,8 +311,15 @@ export function ModelStudio({ runId }: ModelStudioProps) {
 				selectedModelId: selectedModel,
 				videoParams: { ...videoConfig, modelId: selectedModel },
 			});
-			await generateVideoAction({ runId });
-			notifyStudioSuccess("Video clip saved", "Added to this run.");
+			const result = await generateVideoAction({ runId });
+			if (result === "completed") {
+				notifyStudioSuccess("Video clip saved", "Added to this run.");
+			} else {
+				notifyStudioSuccess(
+					"Video is rendering",
+					"It will appear in this run when it finishes.",
+				);
+			}
 		} catch (error) {
 			notifyStudioError("Video generation failed", error);
 		} finally {
@@ -544,7 +538,7 @@ export function ModelStudio({ runId }: ModelStudioProps) {
 					<VideoModelSelector
 						value={selectedModel}
 						gatewayPricingById={gatewayById}
-						pricingSkusById={pricingSkusById}
+						livePricingById={livePricingById}
 						disabled={anyBusy}
 						onValueChange={onModelChange}
 					/>

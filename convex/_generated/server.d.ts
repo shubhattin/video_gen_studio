@@ -25,6 +25,7 @@ import type { DataModel } from "./dataModel.js";
  * Typesafe environment variables declared in `convex.config.ts`.
  */
 type Env = {
+  readonly AI_GATEWAY_API_KEY: string | undefined;
   readonly BETTER_AUTH_ISSUER: string | undefined;
   readonly CLOUDFLARE_ACCOUNT_ID: string | undefined;
   readonly JWKS_ENDPOINT: string | undefined;

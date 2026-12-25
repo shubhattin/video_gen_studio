@@ -13,7 +13,11 @@ vi.mock("ai", async (importOriginal) => ({
 	generateText: generateTextMock,
 }));
 vi.mock("../lib/providers", () => ({
-	openRouterChatModel: () => ({}),
+	gatewayLanguageModel: () => ({}),
+	requireEnv: (_name: string, value: string | undefined) => value ?? "test-key",
+	getGatewayProvider: () => {
+		throw new Error("getGatewayProvider should not be called in unit tests");
+	},
 	getOpenRouterApiKey: () => "test-key",
 }));
 
