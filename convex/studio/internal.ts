@@ -1030,6 +1030,22 @@ export const insertGalleryVideo = internalMutation({
 	},
 });
 
+export const setGalleryVideoActualCost = internalMutation({
+	args: {
+		videoId: v.id("galleryVideos"),
+		actualCostUsd: v.number(),
+	},
+	returns: v.null(),
+	handler: async (ctx, args) => {
+		const video = await ctx.db.get(args.videoId);
+		if (!video || video.actualCostUsd !== undefined) {
+			return null;
+		}
+		await ctx.db.patch(args.videoId, { actualCostUsd: args.actualCostUsd });
+		return null;
+	},
+});
+
 /**
  * Atomically store the finished gallery video, link it to its plan/run,
  * mark the video job completed, clear its lease + signing secret, and
@@ -1048,7 +1064,7 @@ export const completeVideoJob = internalMutation({
 		warnings: v.optional(v.array(v.string())),
 	},
 	returns: v.id("galleryVideos"),
-	handler: async (ctx, args) => {
+	handler: async (ctx, args): Promise<Id<"galleryVideos">> => {
 		const job = await ctx.db.get(args.jobRecordId);
 		const { videoId, duplicateObjectKey } = await insertAndLinkGalleryVideo(
 			ctx,
@@ -1068,6 +1084,19 @@ export const completeVideoJob = internalMutation({
 				nextPollId: undefined,
 				updatedAt: Date.now(),
 			});
+		}
+		if (args.video.actualCostUsd === undefined && args.generationId) {
+			// Gateway webhooks can arrive before the billing ledger indexes the
+			// generation record; backfill cost shortly after without delaying the clip.
+			await ctx.scheduler.runAfter(
+				15_000,
+				internal.studio.actions.backfillVideoCost,
+				{
+					videoId,
+					generationId: args.generationId,
+					attempt: 1,
+				},
+			);
 		}
 		return videoId;
 	},

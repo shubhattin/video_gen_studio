@@ -402,11 +402,12 @@ async function finalizeVideoJob(
 			bytes: downloaded.bytes,
 			mimeType: downloaded.mimeType,
 		});
-		// Gateway video status carries no cost; read it from the generation record.
+		// Gateway video status carries no cost; try a quick lookup now and let
+		// `completeVideoJob` schedule a background backfill if billing lags.
 		const actualCostUsd =
 			check.costUsd ??
 			(check.generationId
-				? await fetchGatewayGenerationCostUsd(check.generationId)
+				? await fetchGatewayGenerationCostUsd(check.generationId, 2)
 				: undefined);
 		const merged = [...(record.warnings ?? []), ...check.warnings];
 		const warnings = merged.length > 0 ? [...new Set(merged)] : undefined;
@@ -1529,6 +1530,46 @@ export const handleVideoJobWebhook = internalAction({
 			console.warn(
 				"Video webhook check failed; the polling fallback will retry.",
 				error instanceof Error ? error.message : error,
+			);
+		}
+		return null;
+	},
+});
+
+/** Retry delays for backfilling billed video cost when the ledger lags completion. */
+const VIDEO_COST_BACKFILL_DELAYS_MS = [15_000, 45_000, 120_000] as const;
+
+/**
+ * Fill in `galleryVideos.actualCostUsd` after completion when the Gateway
+ * webhook arrived faster than the billing ledger indexed the generation.
+ */
+export const backfillVideoCost = internalAction({
+	args: {
+		videoId: v.id("galleryVideos"),
+		generationId: v.string(),
+		attempt: v.optional(v.number()),
+	},
+	returns: v.null(),
+	handler: async (ctx, args) => {
+		const cost = await fetchGatewayGenerationCostUsd(args.generationId, 1);
+		if (cost !== undefined) {
+			await ctx.runMutation(internal.studio.internal.setGalleryVideoActualCost, {
+				videoId: args.videoId,
+				actualCostUsd: cost,
+			});
+			return null;
+		}
+		const attempt = args.attempt ?? 1;
+		const nextDelayMs = VIDEO_COST_BACKFILL_DELAYS_MS[attempt];
+		if (nextDelayMs !== undefined) {
+			await ctx.scheduler.runAfter(
+				nextDelayMs,
+				internal.studio.actions.backfillVideoCost,
+				{
+					videoId: args.videoId,
+					generationId: args.generationId,
+					attempt: attempt + 1,
+				},
 			);
 		}
 		return null;

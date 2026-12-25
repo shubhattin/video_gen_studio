@@ -28,6 +28,7 @@ vi.mock("../lib/providers", () => ({
 const checkVideoJobMock = vi.hoisted(() => vi.fn());
 const startVideoJobMock = vi.hoisted(() => vi.fn());
 const downloadVideoOutputMock = vi.hoisted(() => vi.fn());
+const fetchGenerationCostMock = vi.hoisted(() => vi.fn());
 vi.mock("../lib/videoProviders", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../lib/videoProviders")>();
 	return {
@@ -42,7 +43,10 @@ vi.mock("../lib/videoProviders", async (importOriginal) => {
 							new Uint8Array([1, 2, 3]),
 						mimeType: "video/mp4",
 					}),
-		fetchGatewayGenerationCostUsd: async () => 0.1,
+		fetchGatewayGenerationCostUsd: (...args: unknown[]) =>
+			fetchGenerationCostMock.getMockImplementation()
+				? fetchGenerationCostMock(...args)
+				: Promise.resolve(0.1),
 		fetchGatewayVideoModels: async () => [],
 		startVideoJob: startVideoJobMock,
 	};
@@ -1561,6 +1565,46 @@ describe("async video jobs (webhook + polling fallback)", () => {
 		expect(regenerated?.activeRevision?.lastModelParamsUsed.modelId).toBe(
 			"alibaba/happywan",
 		);
+	});
+
+	it("backfills actualCostUsd in the background when Gateway billing lags webhook completion", async () => {
+		vi.useFakeTimers();
+		try {
+			checkVideoJobMock.mockReset();
+			downloadVideoOutputMock.mockReset();
+			fetchGenerationCostMock.mockReset();
+			checkVideoJobMock.mockResolvedValue({
+				status: "completed",
+				output: { kind: "bytes", bytes: new Uint8Array([5, 6]), mediaType: "video/mp4" },
+				generationId: "gen_lag",
+				warnings: [],
+			});
+			// Initial lookup during finalize misses; first backfill attempt misses;
+			// second backfill attempt succeeds with the billed cost.
+			fetchGenerationCostMock
+				.mockResolvedValueOnce(undefined)
+				.mockResolvedValueOnce(undefined)
+				.mockResolvedValueOnce(0.1);
+
+			const { t, jobId } = await setupJob({ jobId: "job_cost_lag" });
+			expect((await deliver(t, jobId)).status).toBe(204);
+			vi.advanceTimersByTime(1000);
+			await t.finishInProgressScheduledFunctions();
+
+			// Video is saved immediately without waiting for billing indexing.
+			let videos = await galleryVideos(t);
+			expect(videos).toHaveLength(1);
+			expect(videos[0]?.actualCostUsd).toBeUndefined();
+
+			// Scheduled backfill retries and populates the real cost.
+			await t.finishAllScheduledFunctions(vi.runAllTimers);
+			videos = await galleryVideos(t);
+			expect(videos[0]?.actualCostUsd).toBe(0.1);
+			expect(fetchGenerationCostMock).toHaveBeenCalledTimes(3);
+		} finally {
+			fetchGenerationCostMock.mockReset();
+			vi.useRealTimers();
+		}
 	});
 
 	it("keeps getCachedOpenRouterCatalog as an alias of getCachedVideoCatalog", async () => {
