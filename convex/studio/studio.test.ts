@@ -1196,15 +1196,8 @@ describe("async video jobs (webhook + polling fallback)", () => {
 		expect(job?.status).toBe("completed");
 	});
 
-	it("resumes jobs submitted before the migration on OpenRouter", async () => {
+	it("fails jobs left over from the previous provider instead of polling them", async () => {
 		checkVideoJobMock.mockReset();
-		checkVideoJobMock.mockResolvedValue({
-			status: "completed",
-			output: { kind: "bytes", bytes: new Uint8Array([7]), mediaType: "video/mp4" },
-			generationId: "gen_legacy",
-			costUsd: 0.25,
-			warnings: [],
-		});
 		const t = adminConvex();
 		const runId = await t.mutation(api.studio.mutations.createModelStudioDraft, {
 			modelId: "alibaba/happywan",
@@ -1222,22 +1215,10 @@ describe("async video jobs (webhook + polling fallback)", () => {
 				}),
 		);
 		await t.action(internal.studio.actions.continueVideoPoll, { jobRecordId });
-		expect(checkVideoJobMock).toHaveBeenCalledWith({
-			provider: "openrouter",
-			providerModelId: "alibaba/happywan",
-			operationJson: JSON.stringify({
-				jobId: "legacy-job",
-				pollingUrl: "https://legacy.example/videos/legacy-job",
-			}),
-		});
 		const job = await t.query(internal.studio.queries.getVideoJobDoc, { jobRecordId });
-		expect(job?.status).toBe("completed");
-		const videos = await galleryVideos(t);
-		expect(videos).toHaveLength(1);
-		expect(videos[0]).toMatchObject({
-			openRouterJobId: "legacy-job",
-			provider: "openrouter",
-			actualCostUsd: 0.25,
-		});
+		expect(job?.status).toBe("failed");
+		expect(job?.errorMessage).toMatch(/previous video provider/);
+		expect(checkVideoJobMock).not.toHaveBeenCalled();
+		expect(await galleryVideos(t)).toHaveLength(0);
 	});
 });

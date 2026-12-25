@@ -1,8 +1,9 @@
 /**
  * App-level video model catalog. These IDs are stored on plans, runs and
  * gallery videos and shown in the UI; `videoAdapters.ts` maps each one onto
- * the exact Vercel AI Gateway model ID (`gatewayModelIds.ts`) or, for Gemini
- * Omni (a language model on the Gateway), OpenRouter.
+ * the exact Vercel AI Gateway model ID (`gatewayModelIds.ts`). Models no
+ * longer offered (Runway Gen-4.5, Gemini Omni 1.2 Flash) may still appear on
+ * existing gallery videos and plans — look them up with `isVideoModelId`.
  */
 export const VIDEO_MODEL_IDS = [
 	"alibaba/wan-2.6",
@@ -13,7 +14,6 @@ export const VIDEO_MODEL_IDS = [
 	"bytedance/seedance-2.0",
 	"bytedance/seedance-2.0-fast",
 	"google/veo-3.1-lite",
-	"google/gemini-omni-1.2-flash",
 	"kwaivgi/kling-v3.0-pro",
 	"kwaivgi/kling-v3.0-std",
 	"minimax/hailuo-3-max",
@@ -104,8 +104,7 @@ export type ImageSize = "1024x1024" | "1024x1536" | "1536x1024";
 /**
  * Capabilities cross-checked against the Vercel AI Gateway catalog
  * (GET https://ai-gateway.vercel.sh/v1/models → `video_capabilities`) and the
- * Gateway / provider docs. Gemini Omni (served through OpenRouter) is checked
- * against OpenRouter's GET /api/v1/videos/models.
+ * Gateway / provider docs.
  */
 export interface ModelCapabilityProfile {
 	id: VideoModelId;
@@ -124,7 +123,7 @@ export interface ModelCapabilityProfile {
 	supportedDurations: number[];
 	supportsAudio: boolean;
 	/**
-	 * Model always renders an audio track (Gemini Omni, Wan 2.7). Audio is
+	 * Model always renders an audio track (Wan 2.7). Audio is
 	 * forced on and no audio flag is sent to the provider.
 	 */
 	audioAlwaysOn?: boolean;
@@ -231,44 +230,6 @@ export const MODEL_CAPABILITY_PROFILES: Record<
 			"$0.03/s silent · $0.05/s with audio at 720p · $0.05 / $0.08 at 1080p.",
 		fallbackEstimateUsdPerSecond: 0.05,
 		fallbackEstimateUsdPerSecondWithAudio: 0.08,
-	},
-	"google/gemini-omni-1.2-flash": {
-		id: "google/gemini-omni-1.2-flash",
-		displayName: "Gemini Omni 1.2 Flash",
-		description:
-			"Google Gemini Omni 1.2 Flash — Veo's successor; 3–15s with native audio, first/last frames and reference images.",
-		family: "google",
-		requiresFirstFrame: false,
-		supportsTextToVideo: true,
-		supportsFirstFrame: true,
-		supportsLastFrame: true,
-		supportsInputReferences: true,
-		// Gemini API: up to 6 reference images (≤3 per character, ≤2 characters).
-		maxInputReferences: 6,
-		aspectRatios: ["16:9", "9:16"],
-		resolutions: ["360p", "720p", "1080p", "4K"],
-		supportedDurations: range(3, 15),
-		supportsAudio: true,
-		// Verified 2026-11-15: OpenRouter returns 400 "This model always
-		// generates audio with the video. generate_audio cannot be set to false."
-		audioAlwaysOn: true,
-		supportsSeed: true,
-		supportsNegativePrompt: false,
-		passthroughParams: [],
-		// Google documents no prompt-specific cap; the model's input context is
-		// 131,072 tokens (Google Cloud model spec). 5,000 chars is our own
-		// ceiling, matching Wan 2.7. Negatives belong in the prompt itself.
-		maxPromptChars: 5000,
-		pricingNotes:
-			"Audio always on · $0.023/s 360p · $0.070/s 720p · $0.104/s 1080p · $0.209/s 4K.",
-		fallbackEstimateUsdPerSecond: 0.069504,
-		fallbackEstimateUsdPerSecondWithAudio: 0.069504,
-		usdPerSecondByResolution: {
-			"360p": 0.023172,
-			"720p": 0.069504,
-			"1080p": 0.104256,
-			"4K": 0.208512,
-		},
 	},
 	"bytedance/seedance-2.0-fast": {
 		id: "bytedance/seedance-2.0-fast",

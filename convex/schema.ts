@@ -214,7 +214,7 @@ export default defineSchema({
 		openRouterJobId: v.string(),
 		/** Provider generation ID (field name kept for existing documents). */
 		openRouterGenerationId: v.optional(v.string()),
-		/** "vercel-ai-gateway" | "openrouter"; absent on videos made before the Gateway migration (OpenRouter). */
+		/** "vercel-ai-gateway"; absent on videos made before the Gateway migration (OpenRouter). */
 		provider: v.optional(v.string()),
 		/** Exact provider model the video was generated on (e.g. alibaba/wan-v2.6-i2v). */
 		providerModelId: v.optional(v.string()),
@@ -270,14 +270,14 @@ export default defineSchema({
 	 * generation still pending.
 	 */
 	openRouterVideoJobs: defineTable({
-		/** Provider job ID (Gateway `job_…` / OpenRouter job ID). */
+		/** Provider job ID (Gateway `job_…`; OpenRouter IDs on older jobs). */
 		jobId: v.string(),
 		/** OpenRouter polling URL; only on jobs submitted before the Gateway migration. */
 		pollingUrl: v.optional(v.string()),
 		status: videoJobStatusValidator,
-		/** "vercel-ai-gateway" | "openrouter"; absent on jobs submitted before the Gateway migration (OpenRouter). */
+		/** "vercel-ai-gateway"; absent on jobs submitted before the Gateway migration (OpenRouter). */
 		provider: v.optional(v.string()),
-		/** Exact provider model the job runs on (Gateway or OpenRouter model ID). */
+		/** Exact Gateway model the job runs on (e.g. alibaba/wan-v2.6-i2v). */
 		providerModelId: v.optional(v.string()),
 		/**
 		 * JSON of the opaque `operation` reference returned at submit time and

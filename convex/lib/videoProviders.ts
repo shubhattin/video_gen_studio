@@ -1,44 +1,32 @@
 "use node";
 
 /**
- * Async video generation clients.
+ * Async video generation through Vercel AI Gateway.
  *
- * - Vercel AI Gateway: `experimental_startVideo` (POST /v4/ai/video-model/start,
- *   returns a JSON-serialisable `operation` plus
- *   `providerMetadata.gateway.asyncJob.{jobId,status,webhookSigningSecret}`)
- *   and `experimental_getVideoStatus` (POST /v4/ai/video-model/status). With
- *   `webhookUrl` the Gateway also POSTs a signed notification on completion.
- *   Completed videos come back as a URL (provider-hosted, or a Gateway URL
- *   valid ~10 minutes) or inline base64; re-checking the status yields a
- *   fresh URL. Cost is read from the Gateway generation record.
- * - OpenRouter (Gemini Omni only — the Gateway serves Omni as a language
- *   model): POST /api/v1/videos, poll the job's `polling_url`, download
- *   `unsigned_urls[0]`; cost arrives on the completed job's `usage.cost`.
+ * `experimental_startVideo` (POST /v4/ai/video-model/start) returns a
+ * JSON-serialisable `operation` plus
+ * `providerMetadata.gateway.asyncJob.{jobId,status,webhookSigningSecret}`;
+ * `experimental_getVideoStatus` (POST /v4/ai/video-model/status) checks it.
+ * With `webhookUrl` the Gateway also POSTs a signed notification on
+ * completion. Completed videos come back as a URL (provider-hosted, or a
+ * Gateway URL valid ~10 minutes) or inline base64; re-checking the status
+ * yields a fresh URL. Cost is read from the Gateway generation record.
  */
 
 import { experimental_getVideoStatus, experimental_startVideo } from "ai";
 import { toFiniteNumber } from "./modelCatalog";
-import {
-	type OpenRouterFrameImage,
-	type OpenRouterVideoJob,
-	type OpenRouterVideoSubmitBody,
-	openRouterVideoDownloadUrl,
-	pollOpenRouterVideoJob,
-	submitOpenRouterVideoJob,
-} from "./openrouterVideo";
-import { getGatewayProvider, getOpenRouterApiKey } from "./providers";
+import { getGatewayProvider } from "./providers";
 import {
 	type AdaptedVideoRequest,
-	OPENROUTER_PROVIDER,
 	VERCEL_AI_GATEWAY_PROVIDER,
 	type VideoProvider,
 } from "./videoAdapters";
 
 export type StartedVideoJob = {
 	provider: VideoProvider;
-	/** Exact provider model the job runs on (Gateway or OpenRouter model ID). */
+	/** Exact Gateway model the job runs on (e.g. alibaba/wan-v2.6-i2v). */
 	providerModelId: string;
-	/** Provider job ID (Gateway `job_…` / OpenRouter job ID). */
+	/** Gateway job ID (`job_…`). */
 	jobId: string;
 	/** JSON of the opaque operation reference, passed back to status checks. */
 	operationJson: string;
@@ -55,12 +43,7 @@ export type VideoJobRef = {
 };
 
 export type VideoOutput =
-	| {
-			kind: "url";
-			url: string;
-			mediaType: string;
-			headers?: Record<string, string>;
-	  }
+	| { kind: "url"; url: string; mediaType: string }
 	| { kind: "bytes"; bytes: Uint8Array; mediaType: string };
 
 export type VideoJobCheck =
@@ -68,7 +51,7 @@ export type VideoJobCheck =
 	| {
 			status: "completed";
 			output: VideoOutput;
-			/** Gateway generation ID (cost lookup) or OpenRouter generation ID. */
+			/** Gateway generation ID (cost lookup). */
 			generationId?: string;
 			costUsd?: number;
 			warnings: string[];
@@ -256,125 +239,17 @@ export async function fetchGatewayGenerationCostUsd(
 	return undefined;
 }
 
-// ── OpenRouter (Gemini Omni) ────────────────────────────────────────────
-
-type OpenRouterOperation = { jobId: string; pollingUrl: string };
-
-async function startOpenRouterVideoJob(
-	request: AdaptedVideoRequest,
-): Promise<StartedVideoJob> {
-	const providerModelId = request.route.providerModelId;
-	const body: OpenRouterVideoSubmitBody = {
-		model: providerModelId,
-		prompt: request.prompt,
-		duration: request.durationSeconds,
-		// OpenRouter takes the tier label itself ("720p").
-		resolution: request.resolutionLabel,
-		...(request.aspectRatio ? { aspect_ratio: request.aspectRatio } : {}),
-		...(request.generateAudio !== undefined
-			? { generate_audio: request.generateAudio }
-			: {}),
-	};
-	const frameImages: OpenRouterFrameImage[] = [
-		...(request.firstFrameUrl
-			? [
-					{
-						type: "image_url" as const,
-						image_url: { url: request.firstFrameUrl },
-						frame_type: "first_frame" as const,
-					},
-				]
-			: []),
-		...(request.lastFrameUrl
-			? [
-					{
-						type: "image_url" as const,
-						image_url: { url: request.lastFrameUrl },
-						frame_type: "last_frame" as const,
-					},
-				]
-			: []),
-	];
-	if (frameImages.length > 0) {
-		body.frame_images = frameImages;
-	} else if (request.referenceUrls?.length) {
-		body.input_references = request.referenceUrls.map((url) => ({
-			type: "image_url" as const,
-			image_url: { url },
-		}));
-	}
-	const job = await submitOpenRouterVideoJob(getOpenRouterApiKey(), body);
-	const operation: OpenRouterOperation = {
-		jobId: job.id,
-		pollingUrl: job.polling_url,
-	};
-	return {
-		provider: OPENROUTER_PROVIDER,
-		providerModelId,
-		jobId: job.id,
-		operationJson: JSON.stringify(operation),
-		providerStatus: job.status,
-		warnings: [],
-	};
-}
-
-/** Pure mapping from a polled OpenRouter job to a job check (unit-tested). */
-export function openRouterJobToVideoCheck(
-	job: OpenRouterVideoJob,
-	apiKey: string,
-): VideoJobCheck {
-	if (job.status === "completed") {
-		return {
-			status: "completed",
-			output: {
-				kind: "url",
-				url: openRouterVideoDownloadUrl(job),
-				mediaType: "video/mp4",
-				headers: { Authorization: `Bearer ${apiKey}` },
-			},
-			generationId: job.generation_id,
-			costUsd: toFiniteNumber(job.usage?.cost),
-			warnings: [],
-		};
-	}
-	if (
-		job.status === "failed" ||
-		job.status === "cancelled" ||
-		job.status === "expired"
-	) {
-		return {
-			status: "failed",
-			error: job.error ?? `Video generation ${job.status} (job ${job.id}).`,
-		};
-	}
-	return { status: "pending", providerStatus: job.status };
-}
-
-async function checkOpenRouterVideoJob(job: VideoJobRef): Promise<VideoJobCheck> {
-	const operation = JSON.parse(job.operationJson) as OpenRouterOperation;
-	const apiKey = getOpenRouterApiKey();
-	const polled = await pollOpenRouterVideoJob(apiKey, {
-		id: operation.jobId,
-		polling_url: operation.pollingUrl,
-	});
-	return openRouterJobToVideoCheck(polled, apiKey);
-}
-
-// ── Provider-neutral entry points ───────────────────────────────────────
+// ── Entry points ────────────────────────────────────────────────────────
 
 export async function startVideoJob(
 	request: AdaptedVideoRequest,
 	options: { webhookUrl?: string } = {},
 ): Promise<StartedVideoJob> {
-	return request.route.provider === OPENROUTER_PROVIDER
-		? await startOpenRouterVideoJob(request)
-		: await startGatewayVideoJob(request, options);
+	return await startGatewayVideoJob(request, options);
 }
 
 export async function checkVideoJob(job: VideoJobRef): Promise<VideoJobCheck> {
-	return job.provider === OPENROUTER_PROVIDER
-		? await checkOpenRouterVideoJob(job)
-		: await checkGatewayVideoJob(job);
+	return await checkGatewayVideoJob(job);
 }
 
 export async function downloadVideoOutput(
@@ -383,7 +258,8 @@ export async function downloadVideoOutput(
 	if (output.kind === "bytes") {
 		return { bytes: output.bytes, mimeType: output.mediaType || "video/mp4" };
 	}
-	const response = await fetch(output.url, { headers: output.headers });
+	// Gateway / provider-hosted URLs are pre-signed: a plain GET, no auth header.
+	const response = await fetch(output.url);
 	if (!response.ok) {
 		throw new Error(`Video download failed (HTTP ${response.status}).`);
 	}

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	type CachedVideoModelPricing,
 	estimateUsdPerSecondFromGatewayPricing,
+	isVideoModelId,
 	formatGatewayVideoPricing,
 	type GatewayVideoPricing,
 	resolveVideoModelSortPrice,
@@ -206,18 +207,6 @@ describe("Gateway model routing", () => {
 		expect(route("kwaivgi/kling-v3.0-pro", true)).toBe("klingai/kling-v3.0-i2v");
 	});
 
-	it("keeps Gemini Omni on OpenRouter (a language model on the Gateway)", () => {
-		expect(
-			resolveVideoRoute("google/gemini-omni-1.2-flash", {
-				hasFirstFrame: false,
-				hasReferences: false,
-			}),
-		).toEqual({
-			provider: "openrouter",
-			providerModelId: "google/gemini-omni-1.2-flash",
-		});
-	});
-
 	it("covers every catalog model", () => {
 		for (const modelId of VIDEO_MODEL_IDS) {
 			expect(route(modelId)).toBeTruthy();
@@ -349,50 +338,43 @@ describe("adaptVideoRequest", () => {
 	});
 });
 
-describe("Gemini Omni 1.2 Flash", () => {
-	const omni = "google/gemini-omni-1.2-flash";
-
-	it("defaults to 9:16 · 720p · 8s with audio forced on", () => {
-		expect(defaultVideoParams(omni)).toEqual({
-			modelId: omni,
-			aspectRatio: "9:16",
-			resolution: "720p",
-			durationSeconds: 8,
-			generateAudio: true,
-		});
+describe("models no longer offered", () => {
+	it("keeps Runway and Gemini Omni out of the catalog", () => {
+		for (const modelId of ["runway/gen-4.5", "google/gemini-omni-1.2-flash"]) {
+			expect(isVideoModelId(modelId)).toBe(false);
+			expect(() =>
+				validateVideoParams({
+					modelId,
+					aspectRatio: "16:9",
+					resolution: "720p",
+					durationSeconds: 5,
+				}),
+			).toThrow(/Unsupported video model/);
+			// Old gallery videos still get a (null) estimate instead of crashing.
+			expect(
+				estimateVideoCostUsd({ ...baseParams, modelId, durationSeconds: 5 }),
+			).toBeNull();
+		}
 	});
+});
 
-	it("never sends an audio flag (OpenRouter rejects false)", () => {
+describe("audio-always-on models (Wan 2.7)", () => {
+	const wan = "alibaba/wan-2.7";
+
+	it("forces audio on and never sends the flag", () => {
 		const { request } = adaptVideoRequest({
-			params: { ...defaultVideoParams(omni), generateAudio: false },
+			params: { ...defaultVideoParams(wan), generateAudio: false },
 			fallbackPrompt: "A temple bell swinging in morning light.",
-			referenceUrls: ["https://example.com/a.png"],
 		});
 		expect(request.generateAudio).toBeUndefined();
-		expect(request.route.provider).toBe("openrouter");
-		expect(request.resolution).toBeUndefined();
-		expect(request.referenceUrls).toHaveLength(1);
 		expect(
-			validateVideoParams({ ...defaultVideoParams(omni), generateAudio: false })
+			validateVideoParams({ ...defaultVideoParams(wan), generateAudio: false })
 				.generateAudio,
 		).toBe(true);
 	});
 
-	it("estimates cost per resolution (matches a real 360p 3s bill)", () => {
-		const cost = (resolution: string, durationSeconds: number) =>
-			estimateVideoCostUsd({
-				...baseParams,
-				modelId: omni,
-				resolution,
-				durationSeconds,
-			});
-		expect(cost("360p", 3)).toBeCloseTo(0.069516, 6);
-		expect(cost("720p", 10)).toBeCloseTo(0.69504, 6);
-		expect(cost("4K", 5)).toBeCloseTo(1.04256, 6);
-	});
-
-	it("does not flag audio divergence for always-on models", () => {
-		const current = { ...defaultVideoParams(omni), generateAudio: false };
+	it("does not flag audio divergence", () => {
+		const current = { ...defaultVideoParams(wan), generateAudio: false };
 		expect(
 			planConfigDiverges(current, { ...current, generateAudio: true }),
 		).toBe(false);

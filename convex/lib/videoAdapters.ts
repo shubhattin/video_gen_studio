@@ -24,25 +24,13 @@ import {
 } from "./modelCatalog";
 import { type VideoParams, validateVideoParams } from "./schemas";
 
-/**
- * OpenRouter video model for Gemini Omni. Vercel AI Gateway lists Omni as a
- * language model and rejects it as a video model (verified: HTTP 400 "is a
- * language model, not a video model"), so it stays on OpenRouter.
- */
-export const OPENROUTER_GEMINI_OMNI_MODEL_ID = "google/gemini-omni-1.2-flash";
-
 export const VERCEL_AI_GATEWAY_PROVIDER = "vercel-ai-gateway";
-export const OPENROUTER_PROVIDER = "openrouter";
-export type VideoProvider =
-	| typeof VERCEL_AI_GATEWAY_PROVIDER
-	| typeof OPENROUTER_PROVIDER;
+export type VideoProvider = typeof VERCEL_AI_GATEWAY_PROVIDER;
 
-export type VideoRoute =
-	| {
-			provider: typeof VERCEL_AI_GATEWAY_PROVIDER;
-			providerModelId: GatewayVideoModelId;
-	  }
-	| { provider: typeof OPENROUTER_PROVIDER; providerModelId: string };
+export type VideoRoute = {
+	provider: VideoProvider;
+	providerModelId: GatewayVideoModelId;
+};
 
 type JsonPrimitive = string | number | boolean | null;
 
@@ -58,8 +46,7 @@ export type AdaptedVideoRequest = {
 	resolutionLabel: ResolutionLabel;
 	/**
 	 * `{width}x{height}` the Gateway provider maps onto the requested tier.
-	 * Omitted for Kling (resolution follows the Std/Pro mode) and OpenRouter,
-	 * which takes `resolutionLabel` ("720p") directly.
+	 * Omitted for Kling (resolution follows the Std/Pro mode).
 	 */
 	resolution?: `${number}x${number}`;
 	/** Omitted for audio-always-on and video-only models. */
@@ -138,11 +125,6 @@ export function resolveVideoRoute(
 			);
 		case "minimax/hailuo-3-max":
 			return gateway(MINIMAX_H3_MAX_GATEWAY_ID);
-		case "google/gemini-omni-1.2-flash":
-			return {
-				provider: OPENROUTER_PROVIDER,
-				providerModelId: OPENROUTER_GEMINI_OMNI_MODEL_ID,
-			};
 	}
 }
 
@@ -365,27 +347,23 @@ export function adaptVideoRequest(args: {
 		durationSeconds: validated.durationSeconds,
 		aspectRatio,
 		resolutionLabel,
+		resolution: gatewayResolutionFor(modelId, resolutionLabel, aspectRatio),
 		...(firstFrameUrl ? { firstFrameUrl } : {}),
 		...(lastFrameUrl ? { lastFrameUrl } : {}),
 		...(referenceUrls?.length ? { referenceUrls } : {}),
 	};
-
-	if (route.provider === VERCEL_AI_GATEWAY_PROVIDER) {
-		request.resolution = gatewayResolutionFor(
-			modelId,
-			resolutionLabel,
-			aspectRatio,
-		);
-		// Wan 2.6 encodes the aspect ratio in its size and warns on `aspectRatio`;
-		// MiniMax derives it from the frame image when one is sent.
-		if (
-			route.providerModelId === WAN_2_6_T2V_GATEWAY_ID ||
-			route.providerModelId === WAN_2_6_R2V_GATEWAY_ID ||
-			route.providerModelId === WAN_2_6_I2V_GATEWAY_ID ||
-			(profile.family === "minimax" && firstFrameUrl)
-		) {
-			delete request.aspectRatio;
-		}
+	if (request.resolution === undefined) {
+		delete request.resolution;
+	}
+	// Wan 2.6 encodes the aspect ratio in its size and warns on `aspectRatio`;
+	// MiniMax derives it from the frame image when one is sent.
+	if (
+		route.providerModelId === WAN_2_6_T2V_GATEWAY_ID ||
+		route.providerModelId === WAN_2_6_R2V_GATEWAY_ID ||
+		route.providerModelId === WAN_2_6_I2V_GATEWAY_ID ||
+		(profile.family === "minimax" && firstFrameUrl)
+	) {
+		delete request.aspectRatio;
 	}
 
 	// Audio-always-on models ignore or reject the flag, so omit it.

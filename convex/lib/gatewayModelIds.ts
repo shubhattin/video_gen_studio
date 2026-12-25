@@ -8,9 +8,8 @@
  * The app-level model IDs stored in the database and shown in the UI live in
  * `modelCatalog.ts` (`VIDEO_MODEL_IDS`) and `audioCatalog.ts`; the video
  * adapter (`videoAdapters.ts`) maps each of them onto one of the Gateway IDs
- * below. Models still served through OpenRouter instead of the Gateway
- * (Lyria music; Gemini Omni video, which the Gateway only offers as a
- * language model) are NOT listed here.
+ * below. Lyria music is still served through OpenRouter and is NOT listed
+ * here.
  */
 
 // ── Language models ──────────────────────────────────────────────────────

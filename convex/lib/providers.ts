@@ -52,10 +52,7 @@ export function gatewayLanguageModel(modelId: string) {
 	return getGatewayProvider()(modelId);
 }
 
-/**
- * OpenRouter key — only for Lyria music and Gemini Omni video, which Vercel
- * AI Gateway does not serve (Omni is a language model there).
- */
+/** OpenRouter key — only for Lyria music (not served by Vercel AI Gateway). */
 export function getOpenRouterApiKey() {
 	return requireEnv("OPENROUTER_API_KEY", env.OPENROUTER_API_KEY);
 }

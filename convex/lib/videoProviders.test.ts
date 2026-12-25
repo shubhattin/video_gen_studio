@@ -10,7 +10,6 @@ vi.mock("ai", async (importOriginal) => ({
 	experimental_getVideoStatus: getVideoStatusMock,
 }));
 vi.mock("./providers", () => ({
-	getOpenRouterApiKey: () => "or-test-key",
 	getGatewayProvider: () => ({
 		videoModel: (modelId: string) => ({ modelId }),
 		getGenerationInfo: getGenerationInfoMock,
@@ -22,7 +21,6 @@ import { adaptVideoRequest } from "./videoAdapters";
 import {
 	checkVideoJob,
 	fetchGatewayGenerationCostUsd,
-	openRouterJobToVideoCheck,
 	startVideoJob,
 } from "./videoProviders";
 
@@ -168,129 +166,5 @@ describe("Vercel AI Gateway video jobs", () => {
 		expect(await fetchGatewayGenerationCostUsd("gen_2")).toBeCloseTo(0.0194, 6);
 		getGenerationInfoMock.mockRejectedValue(new Error("not found"));
 		expect(await fetchGatewayGenerationCostUsd("gen_3", 1)).toBeUndefined();
-	});
-});
-
-describe("Gemini Omni video jobs (OpenRouter)", () => {
-	it("submits frames and the tier label, never generate_audio", async () => {
-		const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			Response.json({
-				id: "or_job_1",
-				polling_url: "https://openrouter.ai/api/v1/videos/or_job_1",
-				status: "pending",
-			}),
-		);
-		const { request } = adaptVideoRequest({
-			params: {
-				...defaultVideoParams("google/gemini-omni-1.2-flash"),
-				resolution: "720p",
-				aspectRatio: "16:9",
-				durationSeconds: 5,
-			},
-			fallbackPrompt: "A bell.",
-			firstFrameUrl: "https://r2.example/first.png",
-			lastFrameUrl: "https://r2.example/last.png",
-		});
-		const started = await startVideoJob(request, {
-			webhookUrl: "https://demo.convex.site/webhooks/video",
-		});
-		expect(started).toEqual({
-			provider: "openrouter",
-			providerModelId: "google/gemini-omni-1.2-flash",
-			jobId: "or_job_1",
-			operationJson: JSON.stringify({
-				jobId: "or_job_1",
-				pollingUrl: "https://openrouter.ai/api/v1/videos/or_job_1",
-			}),
-			providerStatus: "pending",
-			warnings: [],
-		});
-		expect(startVideoMock).not.toHaveBeenCalled();
-		const [url, init] = fetchMock.mock.calls[0]!;
-		expect(url).toBe("https://openrouter.ai/api/v1/videos");
-		expect((init?.headers as Record<string, string>).Authorization).toBe(
-			"Bearer or-test-key",
-		);
-		expect(JSON.parse(String(init?.body))).toEqual({
-			model: "google/gemini-omni-1.2-flash",
-			prompt: "A bell.",
-			duration: 5,
-			resolution: "720p",
-			aspect_ratio: "16:9",
-			frame_images: [
-				{
-					type: "image_url",
-					image_url: { url: "https://r2.example/first.png" },
-					frame_type: "first_frame",
-				},
-				{
-					type: "image_url",
-					image_url: { url: "https://r2.example/last.png" },
-					frame_type: "last_frame",
-				},
-			],
-		});
-		fetchMock.mockRestore();
-	});
-
-	it("maps polled jobs, including cost and the authenticated download", async () => {
-		expect(
-			openRouterJobToVideoCheck(
-				{ id: "j", polling_url: "p", status: "in_progress" },
-				"k",
-			),
-		).toEqual({ status: "pending", providerStatus: "in_progress" });
-		expect(
-			openRouterJobToVideoCheck(
-				{ id: "j", polling_url: "p", status: "failed", error: "Blocked" },
-				"k",
-			),
-		).toEqual({ status: "failed", error: "Blocked" });
-		expect(
-			openRouterJobToVideoCheck(
-				{
-					id: "j",
-					polling_url: "p",
-					status: "completed",
-					generation_id: "gen_or",
-					unsigned_urls: ["https://cdn.openrouter.ai/v.mp4"],
-					usage: { cost: 0.069516 },
-				},
-				"k",
-			),
-		).toEqual({
-			status: "completed",
-			output: {
-				kind: "url",
-				url: "https://cdn.openrouter.ai/v.mp4",
-				mediaType: "video/mp4",
-				headers: { Authorization: "Bearer k" },
-			},
-			generationId: "gen_or",
-			costUsd: 0.069516,
-			warnings: [],
-		});
-
-		const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
-			Response.json({
-				id: "or_job_1",
-				polling_url: "https://openrouter.ai/api/v1/videos/or_job_1",
-				status: "in_progress",
-			}),
-		);
-		expect(
-			await checkVideoJob({
-				provider: "openrouter",
-				providerModelId: "google/gemini-omni-1.2-flash",
-				operationJson: JSON.stringify({
-					jobId: "or_job_1",
-					pollingUrl: "https://openrouter.ai/api/v1/videos/or_job_1",
-				}),
-			}),
-		).toEqual({ status: "pending", providerStatus: "in_progress" });
-		expect(fetchMock.mock.calls[0]![0]).toBe(
-			"https://openrouter.ai/api/v1/videos/or_job_1",
-		);
-		fetchMock.mockRestore();
 	});
 });

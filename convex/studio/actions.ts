@@ -63,7 +63,6 @@ import {
 	type AdaptedVideoRequest,
 	adaptVideoRequest,
 	klingModeForModel,
-	OPENROUTER_PROVIDER,
 	resolveVideoRoute,
 	VERCEL_AI_GATEWAY_PROVIDER,
 } from "../lib/videoAdapters";
@@ -275,22 +274,10 @@ async function loadVideoJob(
 	})) as VideoJobRecord | null;
 }
 
+/** Null for jobs submitted before the Gateway migration (no provider reference). */
 function videoJobRef(record: VideoJobRecord): VideoJobRef | null {
-	if (!record.provider && record.pollingUrl) {
-		// Submitted before the Gateway migration: an OpenRouter job, which
-		// can still be polled and finished there.
-		return {
-			provider: OPENROUTER_PROVIDER,
-			providerModelId: record.videoParams.modelId,
-			operationJson: JSON.stringify({
-				jobId: record.jobId,
-				pollingUrl: record.pollingUrl,
-			}),
-		};
-	}
 	if (
-		(record.provider !== VERCEL_AI_GATEWAY_PROVIDER &&
-			record.provider !== OPENROUTER_PROVIDER) ||
+		record.provider !== VERCEL_AI_GATEWAY_PROVIDER ||
 		!record.providerModelId ||
 		!record.operationJson
 	) {
@@ -314,11 +301,9 @@ async function submitVideoJob(
 		warnings: string[];
 	},
 ): Promise<{ jobRecordId: Id<"openRouterVideoJobs">; usesWebhook: boolean }> {
-	const webhookUrl =
-		args.request.route.provider === VERCEL_AI_GATEWAY_PROVIDER
-			? videoWebhookUrl()
-			: undefined;
-	const started = await startVideoJob(args.request, { webhookUrl });
+	const started = await startVideoJob(args.request, {
+		webhookUrl: videoWebhookUrl(),
+	});
 	const warnings = [...args.warnings, ...started.warnings];
 	const jobRecordId = await ctx.runMutation(
 		internal.studio.internal.createVideoJobRecord,
@@ -407,11 +392,10 @@ async function finalizeVideoJob(
 			bytes: downloaded.bytes,
 			mimeType: downloaded.mimeType,
 		});
-		// OpenRouter reports cost on the job; Gateway video status does not,
-		// so read it from the Gateway generation record.
+		// Gateway video status carries no cost; read it from the generation record.
 		const actualCostUsd =
 			check.costUsd ??
-			(record.provider === VERCEL_AI_GATEWAY_PROVIDER && check.generationId
+			(check.generationId
 				? await fetchGatewayGenerationCostUsd(check.generationId)
 				: undefined);
 		const merged = [...(record.warnings ?? []), ...check.warnings];
@@ -430,9 +414,8 @@ async function finalizeVideoJob(
 				},
 				openRouterJobId: record.jobId,
 				openRouterGenerationId: check.generationId,
-				// Pre-migration records carry no provider: they are OpenRouter jobs.
-				provider: record.provider ?? OPENROUTER_PROVIDER,
-				providerModelId: record.providerModelId ?? record.videoParams.modelId,
+				provider: record.provider,
+				providerModelId: record.providerModelId,
 				actualCostUsd,
 				// Job record is created right after submit — spans continuations.
 				timeTakenMs: Date.now() - record.createdAt,
@@ -480,7 +463,7 @@ async function pollVideoJob(
 			await failVideoJob(ctx, {
 				jobRecordId,
 				message:
-					"This video job is missing its provider reference and cannot be resumed. Generate the video again.",
+					"This job was started on the previous video provider and can no longer be resumed. Generate the video again.",
 				target: record,
 			});
 			return "finished";
@@ -1567,9 +1550,6 @@ export const refreshModelCatalog = action({
 				hasFirstFrame: false,
 				hasReferences: false,
 			});
-			if (route.provider !== VERCEL_AI_GATEWAY_PROVIDER) {
-				continue; // Gemini Omni (OpenRouter): static pricing from the profile.
-			}
 			const pricing = byId.get(route.providerModelId)?.pricing;
 			if (!pricing || typeof pricing !== "object") {
 				continue;

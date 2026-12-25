@@ -21,7 +21,6 @@ import type * as lib_gatewayModelIds from "../lib/gatewayModelIds.js";
 import type * as lib_gatewayWebhook from "../lib/gatewayWebhook.js";
 import type * as lib_modelCatalog from "../lib/modelCatalog.js";
 import type * as lib_openrouterAudio from "../lib/openrouterAudio.js";
-import type * as lib_openrouterVideo from "../lib/openrouterVideo.js";
 import type * as lib_plannerPrompt from "../lib/plannerPrompt.js";
 import type * as lib_promptSummarizer from "../lib/promptSummarizer.js";
 import type * as lib_prompts_audio_song from "../lib/prompts/audio_song.js";
@@ -62,7 +61,6 @@ declare const fullApi: ApiFromModules<{
   "lib/gatewayWebhook": typeof lib_gatewayWebhook;
   "lib/modelCatalog": typeof lib_modelCatalog;
   "lib/openrouterAudio": typeof lib_openrouterAudio;
-  "lib/openrouterVideo": typeof lib_openrouterVideo;
   "lib/plannerPrompt": typeof lib_plannerPrompt;
   "lib/promptSummarizer": typeof lib_promptSummarizer;
   "lib/prompts/audio_song": typeof lib_prompts_audio_song;
