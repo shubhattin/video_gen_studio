@@ -9,6 +9,7 @@ import {
 import { requireAdmin } from "../lib/auth";
 import {
 	MODEL_CAPABILITY_PROFILES,
+	VIDEO_CATALOG_CACHE_KEY,
 	VIDEO_MODEL_IDS,
 } from "../lib/modelCatalog";
 import {
@@ -713,24 +714,34 @@ export const getStaticModelCatalog = query({
 	},
 });
 
+async function readCachedVideoCatalog(ctx: QueryCtx) {
+	await requireAdmin(ctx);
+	const cached = await ctx.db.query("catalogCache").first();
+	if (!cached || cached.key !== VIDEO_CATALOG_CACHE_KEY) {
+		return null;
+	}
+	try {
+		return {
+			fetchedAt: cached.fetchedAt,
+			models: JSON.parse(cached.payload),
+		};
+	} catch {
+		return null;
+	}
+}
+
+/** Live Gateway video pricing; null when missing or cached by an older build. */
+export const getCachedVideoCatalog = query({
+	args: {},
+	returns: v.union(v.null(), v.any()),
+	handler: readCachedVideoCatalog,
+});
+
+/** @deprecated Temporary alias so open tabs survive a rolling deploy. */
 export const getCachedOpenRouterCatalog = query({
 	args: {},
 	returns: v.union(v.null(), v.any()),
-	handler: async (ctx) => {
-		await requireAdmin(ctx);
-		const cached = await ctx.db.query("catalogCache").first();
-		if (!cached) {
-			return null;
-		}
-		try {
-			return {
-				fetchedAt: cached.fetchedAt,
-				models: JSON.parse(cached.payload),
-			};
-		} catch {
-			return null;
-		}
-	},
+	handler: readCachedVideoCatalog,
 });
 
 export const objectKeyInGallery = internalQuery({
@@ -744,13 +755,42 @@ export const objectKeyInGallery = internalQuery({
 	},
 });
 
-/** Internal: load an in-flight OpenRouter video job for a poll continuation. */
-export const getOpenRouterVideoJobDoc = internalQuery({
+/** Internal: load an in-flight video job for a webhook check or poll continuation. */
+export const getVideoJobDoc = internalQuery({
 	args: {
 		jobRecordId: v.id("openRouterVideoJobs"),
 	},
 	returns: v.union(v.null(), v.any()),
 	handler: async (ctx, args) => {
 		return await ctx.db.get(args.jobRecordId);
+	},
+});
+
+/** Internal: what the webhook receiver needs to verify + route a delivery. */
+export const getVideoJobWebhookTarget = internalQuery({
+	args: {
+		jobId: v.string(),
+	},
+	returns: v.union(
+		v.null(),
+		v.object({
+			jobRecordId: v.id("openRouterVideoJobs"),
+			status: v.string(),
+			webhookSigningSecret: v.union(v.string(), v.null()),
+		}),
+	),
+	handler: async (ctx, args) => {
+		const job = await ctx.db
+			.query("openRouterVideoJobs")
+			.withIndex("by_jobId", (q) => q.eq("jobId", args.jobId))
+			.first();
+		if (!job) {
+			return null;
+		}
+		return {
+			jobRecordId: job._id,
+			status: job.status,
+			webhookSigningSecret: job.webhookSigningSecret ?? null,
+		};
 	},
 });

@@ -1,10 +1,6 @@
 import { createOpenAI } from "@ai-sdk/openai";
-import { createOpenRouter } from "@openrouter/ai-sdk-provider";
+import { createGateway } from "ai";
 import { env } from "../_generated/server";
-import {
-	LLM_REASONING_LEVEL,
-	type LlmReasoningLevel,
-} from "./modelCatalog";
 
 function normalizeSecret(value: string | undefined): string | undefined {
 	if (!value) {
@@ -20,7 +16,7 @@ function normalizeSecret(value: string | undefined): string | undefined {
 	return trimmed;
 }
 
-function requireEnv(name: string, value: string | undefined): string {
+export function requireEnv(name: string, value: string | undefined): string {
 	const normalized = normalizeSecret(value);
 	if (!normalized) {
 		throw new Error(
@@ -30,46 +26,33 @@ function requireEnv(name: string, value: string | undefined): string {
 	return normalized;
 }
 
-export function getOpenRouterApiKey() {
-	return requireEnv("OPENROUTER_API_KEY", env.OPENROUTER_API_KEY);
-}
-
 export function getOpenAIProvider() {
 	return createOpenAI({
 		apiKey: requireEnv("OPENAI_API_KEY", env.OPENAI_API_KEY),
 	});
 }
 
-export function getOpenRouterProvider() {
-	return createOpenRouter({
-		apiKey: getOpenRouterApiKey(),
+/**
+ * Vercel AI Gateway provider (LLMs + async video).
+ *
+ * Convex actions run outside Vercel, so there is no Vercel OIDC token here —
+ * the Gateway API key must be set on the Convex deployment.
+ */
+export function getGatewayProvider() {
+	return createGateway({
+		apiKey: requireEnv("AI_GATEWAY_API_KEY", env.AI_GATEWAY_API_KEY),
 	});
 }
 
 /**
- * OpenRouter chat model with reasoning.effort set.
- *
- * The AI SDK top-level `reasoning: "low"` option is NOT forwarded by
- * `@openrouter/ai-sdk-provider` — only model settings / providerOptions
- * `openrouter.reasoning` reach the API. Use this helper for every
- * OpenRouter LLM call so Anthropic + OpenAI both get the same effort.
+ * Gateway language model. Pass reasoning effort with the AI SDK top-level
+ * `reasoning` call option — the Gateway forwards it to every provider.
  */
-export function openRouterChatModel(
-	modelId: string,
-	effort: LlmReasoningLevel = LLM_REASONING_LEVEL,
-) {
-	return getOpenRouterProvider()(modelId, {
-		reasoning: { effort },
-	});
+export function gatewayLanguageModel(modelId: string) {
+	return getGatewayProvider()(modelId);
 }
 
-/** `providerOptions` form of the same OpenRouter reasoning.effort setting. */
-export function openRouterReasoningProviderOptions(
-	effort: LlmReasoningLevel = LLM_REASONING_LEVEL,
-) {
-	return {
-		openrouter: {
-			reasoning: { effort },
-		},
-	} as const;
+/** OpenRouter key — only for Lyria music (not served by Vercel AI Gateway). */
+export function getOpenRouterApiKey() {
+	return requireEnv("OPENROUTER_API_KEY", env.OPENROUTER_API_KEY);
 }

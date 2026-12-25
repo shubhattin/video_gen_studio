@@ -130,7 +130,7 @@ function referenceCapabilityWarnings(args: {
 		args.extraReferenceImageIds.length > 0
 	) {
 		warnings.push(
-			"Style refs will be skipped because first/last frames take precedence on OpenRouter.",
+			"Style refs will be skipped because first/last frames take precedence.",
 		);
 	}
 	return warnings;

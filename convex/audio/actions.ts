@@ -34,7 +34,7 @@ import {
 	TITLE_MODEL_ID,
 } from "../lib/modelCatalog";
 import { generateOpenRouterAudio } from "../lib/openrouterAudio";
-import { getOpenRouterApiKey, openRouterChatModel } from "../lib/providers";
+import { gatewayLanguageModel, getOpenRouterApiKey } from "../lib/providers";
 import {
 	buildStudioObjectKey,
 	createPresignedGetUrl,
@@ -213,7 +213,8 @@ async function runScripterTurn(
 
 		const result = await withTimeout(
 			generateText({
-				model: openRouterChatModel(AUDIO_SCRIPT_MODEL_ID, LLM_REASONING_LEVEL),
+				model: gatewayLanguageModel(AUDIO_SCRIPT_MODEL_ID),
+				reasoning: LLM_REASONING_LEVEL,
 				instructions: buildAudioScripterSystemPrompt(systemPrompt),
 				messages: [...history, { role: "user", content: userMessage }],
 				output: Output.object({ schema: audioScriptOutputSchema }),
@@ -457,7 +458,8 @@ async function audioRunTitleGeneration(
 	}
 	try {
 		const result = await generateText({
-			model: openRouterChatModel(TITLE_MODEL_ID, LLM_NO_REASONING_LEVEL),
+			model: gatewayLanguageModel(TITLE_MODEL_ID),
+			reasoning: LLM_NO_REASONING_LEVEL,
 			instructions:
 				"You write short, clear titles for music / audio generation runs (under 60 characters). No quotes, emoji, hashtags, or trailing punctuation.",
 			prompt: `Write a short title for this run.\n\n${source}`,

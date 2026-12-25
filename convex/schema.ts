@@ -64,8 +64,8 @@ export const modelStudioStatusValidator = v.union(
 	v.literal("failed"),
 );
 
-/** OpenRouter async video job lifecycle (mirrors provider job status). */
-export const openRouterVideoJobStatusValidator = v.union(
+/** Async video job lifecycle (provider job status, normalised). */
+export const videoJobStatusValidator = v.union(
 	v.literal("pending"),
 	v.literal("in_progress"),
 	v.literal("completed"),
@@ -210,8 +210,14 @@ export default defineSchema({
 	galleryVideos: defineTable({
 		objectKey: v.string(),
 		meta: mediaMetaValidator,
+		/** Provider job ID (field name kept for existing documents). */
 		openRouterJobId: v.string(),
+		/** Provider generation ID (field name kept for existing documents). */
 		openRouterGenerationId: v.optional(v.string()),
+		/** "vercel-ai-gateway"; absent on videos made before the Gateway migration (OpenRouter). */
+		provider: v.optional(v.string()),
+		/** Exact provider model the video was generated on (e.g. alibaba/wan-v2.6-i2v). */
+		providerModelId: v.optional(v.string()),
 		actualCostUsd: v.optional(v.number()),
 		/** Submit → completion wall-clock time (ms), spans poll continuations. */
 		timeTakenMs: v.optional(v.number()),
@@ -224,7 +230,8 @@ export default defineSchema({
 		createdAt: v.number(),
 	})
 		.index("by_createdAt", ["createdAt"])
-		.index("by_objectKey", ["objectKey"]),
+		.index("by_objectKey", ["objectKey"])
+		.index("by_openRouterJobId", ["openRouterJobId"]),
 
 	galleryAudios: defineTable({
 		objectKey: v.string(),
@@ -235,6 +242,7 @@ export default defineSchema({
 		/** Provider text output: Lyria lyrics/structure or GPT Audio transcript. */
 		outputText: v.optional(v.string()),
 		referenceImageCount: v.optional(v.number()),
+		/** Provider generation ID (field name kept for existing documents). */
 		openRouterGenerationId: v.optional(v.string()),
 		actualCostUsd: v.optional(v.number()),
 		timeTakenMs: v.optional(v.number()),
@@ -256,14 +264,45 @@ export default defineSchema({
 	}),
 
 	/**
-	 * In-flight OpenRouter video jobs. Lets a polling action hand its job to
-	 * a continuation action (fresh 10-minute Node runtime budget) instead of
-	 * dying at the Convex action limit with the generation still pending.
+	 * In-flight async video jobs (table name kept for existing documents).
+	 * Lets a webhook or a polling action finish a job from any process, and
+	 * hands polling to continuation actions (fresh 10-minute Node runtime
+	 * budget) instead of dying at the Convex action limit with the
+	 * generation still pending.
 	 */
 	openRouterVideoJobs: defineTable({
+		/** Provider job ID (Gateway `job_…`; OpenRouter IDs on older jobs). */
 		jobId: v.string(),
-		pollingUrl: v.string(),
-		status: openRouterVideoJobStatusValidator,
+		/** OpenRouter polling URL; only on jobs submitted before the Gateway migration. */
+		pollingUrl: v.optional(v.string()),
+		status: videoJobStatusValidator,
+		/** "vercel-ai-gateway"; absent on jobs submitted before the Gateway migration (OpenRouter). */
+		provider: v.optional(v.string()),
+		/** Exact Gateway model the job runs on (e.g. alibaba/wan-v2.6-i2v). */
+		providerModelId: v.optional(v.string()),
+		/**
+		 * JSON of the opaque `operation` reference returned at submit time and
+		 * passed back to status checks. Stored as a string because provider
+		 * JSON may use keys Convex documents cannot hold.
+		 */
+		operationJson: v.optional(v.string()),
+		/** Per-job secret for verifying Gateway webhook deliveries (sensitive). */
+		webhookSigningSecret: v.optional(v.string()),
+		/** Lease taken while one worker downloads + stores the finished video. */
+		finalizingAt: v.optional(v.number()),
+		/** Owner of the current lease; only that worker may release it. */
+		finalizeToken: v.optional(v.string()),
+		/** Failed download / store attempts; the job fails after a few. */
+		finalizeAttempts: v.optional(v.number()),
+		/** Consecutive transient status-check errors; reset on a clean poll. */
+		consecutivePollErrors: v.optional(v.number()),
+		/**
+		 * The one pending `continueVideoPoll` for this job. Re-armed by every
+		 * poll before it does any work, so a poll that dies still has a successor.
+		 */
+		nextPollId: v.optional(v.id("_scheduled_functions")),
+		/** Shloka run status to restore if the job fails. */
+		restoreRunStatus: v.optional(runStatusValidator),
 		generationId: v.optional(v.string()),
 		errorMessage: v.optional(v.string()),
 		runId: v.optional(v.id("generationRuns")),

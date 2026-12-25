@@ -6,7 +6,7 @@ import {
 	VIDEO_PROMPT_SUMMARIZER_MODEL_ID,
 } from "./modelCatalog";
 import { VIDEO_PROMPT_SUMMARIZER_SYSTEM_PROMPT } from "./plannerPrompt";
-import { openRouterChatModel } from "./providers";
+import { gatewayLanguageModel } from "./providers";
 
 const MAX_SUMMARIZE_ATTEMPTS = 3;
 
@@ -25,10 +25,8 @@ export async function summarizePromptToLimit(
 	let current = trimmed;
 	for (let attempt = 1; attempt <= MAX_SUMMARIZE_ATTEMPTS; attempt++) {
 		const result = await generateText({
-			model: openRouterChatModel(
-				VIDEO_PROMPT_SUMMARIZER_MODEL_ID,
-				LLM_NO_REASONING_LEVEL,
-			),
+			model: gatewayLanguageModel(VIDEO_PROMPT_SUMMARIZER_MODEL_ID),
+			reasoning: LLM_NO_REASONING_LEVEL,
 			instructions: VIDEO_PROMPT_SUMMARIZER_SYSTEM_PROMPT,
 			prompt: [
 				`Character limit: ${maxChars}`,
