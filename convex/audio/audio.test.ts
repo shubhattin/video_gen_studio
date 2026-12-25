@@ -108,7 +108,7 @@ describe("audio runs", () => {
 		expect(
 			resolveAudioParams({ modelId: "openai/gpt-audio", voice: "sage" }),
 		).toEqual({
-			modelId: "google/lyria-3-pro-preview",
+			modelId: "google/lyria-4",
 			targetDurationSeconds: 60,
 			instrumental: false,
 		});
